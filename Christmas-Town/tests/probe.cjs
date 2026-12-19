@@ -170,6 +170,13 @@ async function run(browser,mobile){
   await press('locate')
   assert.equal(await page.locator('#highlights div').count(),2)
   await press('open')
+  await press('scan')
+  assert.equal(await page.locator('#highlights strong').count(),5)
+  await press('open')
+  await page.locator('#gallery button').first().click()
+  await press('single')
+  assert.equal(await page.locator('#highlights div').count(),1)
+  await press('open')
   await page.click('#catalogue summary')
   offline=true
   await press('refresh')

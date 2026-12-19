@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Christmas Town — Map rendering probe
 // @namespace    https://github.com/RelaxSweety/Torn-Scripts
-// @version      4.2.0
+// @version      4.3.0
 // @updateURL    https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
 // @downloadURL  https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
-// @description  Automatic Mapper v4.2 for the Labyrinth. Compare local observations with GitHub and export diagnostics.
+// @description  Automatic Mapper v4.3 for the Labyrinth. Compare local observations with GitHub and export diagnostics.
 // @match        https://www.torn.com/*
 // @match        https://torn.com/*
 // @run-at       document-idle
@@ -42,11 +42,26 @@
       select,input[type=file]{max-width:100%;min-height:40px;color:inherit;background:#142334;border:1px solid #49627a;border-radius:6px;font:inherit}
       #overview{display:block;width:100%;height:240px;background:#091522;border-radius:8px;margin:8px 0;cursor:crosshair}
       #highlights{pointer-events:none}
+      #highlights strong{background:#ffcf65;color:#091522;padding:1px 4px;font:bold 12px system-ui}
+      #catalogue label{display:grid;gap:4px;margin:8px 0}
+      #footprint{display:grid;overflow:auto;max-height:220px}
+      #footprint button{white-space:pre;font:12px/1.2 monospace;padding:2px}
+      #stack button{width:100%;text-align:left}
+      #catalogue [aria-pressed=true]{color:#82efcb;border-color:#82efcb;background:#183b43}
+      #gallery,#cards{max-height:158px;overflow:auto}
+      #cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px}
+      #cards button{padding:5px 1px;font-size:11px;overflow-wrap:anywhere}
+      #cards svg{display:block;margin:2px auto;width:46px;height:36px}
+      #cards small{margin:2px}
+      #cards [data-group=temporary]{border-style:dashed}
+      #catalogue small,#publication small{display:block;color:#bfd1e3;margin:6px 0}
+      #placementInfo,#stackInfo{overflow-wrap:anywhere}
+      hr{border:0;border-top:1px solid #49627a}
       [hidden]{display:none!important}
     </style>
     <div id="highlights"></div><button id="open">Mapper</button>
     <section hidden>
-      <b>Labyrinth · Automatic Mapper v4.2</b>
+      <b>Labyrinth · Automatic Mapper v4.3</b>
       <p id="status" role="status">Only start inside the Labyrinth. Observations stay on this device.</p>
       <button id="start">Start recording</button><button id="stop" disabled>Stop recording</button>
       <button id="hide">Minimize</button>
@@ -62,13 +77,40 @@
         <svg id="overview" aria-label="Exploration coverage" role="img"></svg>
         <small id="legend"><span style="color:#65e4ca">✓ Visited</span> · <span style="color:#9caaba">− Published</span> · <span style="color:#83b9ff">○ Object</span> · <span style="color:#d8afff">◇ Verified</span> · <span style="color:#fdc979">+ Explore</span> · <span style="color:#ff8088">! Review</span></small>
         <p id="progress"></p><p id="cell">Tap the overview to inspect a coordinate.</p>
+        <button id="fromCell" hidden>Inspect this stack</button>
       </details>
       <details id="catalogue"><summary>Asset catalogue</summary>
-        <select id="asset" aria-label="Observed asset"></select>
+        <p id="inventory"></p>
+        <button id="scan">Show visible graphics</button>
+        <div id="gallery"></div>
+        <small id="galleryHint">Scan while stationary to inspect the current viewport.</small>
+        <label>Browse by footprint
+          <select id="filter"><option value="all">All graphics</option><option value="unknown">Unclassified</option><option value="permanent">Permanent</option><option value="temporary">Temporary</option><option value="multi">Multi-cell</option></select>
+        </label>
+        <div id="cards"></div>
+        <label>Graphic <select id="asset" aria-label="Observed asset"></select></label>
         <p id="assetInfo"></p>
         <button id="locate">Highlight on game map</button>
-        <select id="kind" aria-label="Classify selected asset"></select>
-        <p>Labels apply to every matching ID locally. Temporary items stay in the archive and do not count toward coverage.</p>
+        <label>Default for this ID <select id="kind" aria-label="Classify selected asset"></select></label>
+        <hr>
+        <label>Placement <select id="placement"></select></label>
+        <button id="single">Highlight placement</button>
+        <label>This placement only <select id="override"></select></label>
+        <p id="placementInfo"></p>
+        <div id="footprint" aria-label="Screen footprint, north up"></div>
+        <small>Select a cell for overlapping layers. Outlines show image bounds only.</small>
+        <p id="stackInfo"></p>
+        <div id="stack"></div>
+        <small>Layer hints follow recorded CSS and DOM order. Different captures may not be comparable.</small>
+      </details>
+      <details id="publication"><summary>Publication review</summary>
+        <p id="ready"></p>
+        <select id="issue" aria-label="Coordinates needing review"></select>
+        <button id="inspectIssue">Inspect layers</button>
+        <p id="reasons"></p>
+        <small>Only classified permanent observations are included. Terrain suggestions require a current reference and manual review. No upload.</small>
+        <button id="viewReview">View review JSON</button>
+        <button id="saveReview">Export for review</button>
       </details>
       <details id="connection"><summary>Connection diagnostics</summary><p id="network"></p></details>
       <button id="refresh">Check GitHub</button>
@@ -451,12 +493,16 @@
 
   const labelsById=new Map()
   const kinds=['Unclassified','Corridor','Wall','Obstacle','Floor','Decoration','Possible exit','Temporary','Player','Footprint']
-  const temporary=id=>['Temporary','Player','Footprint'].includes(labelsById.get(id))
+  let cachedReview=null
+  const classification=o=>o.override || labelsById.get(o.id) || kinds[0]
+  const temporary=o=>['Temporary','Player','Footprint'].includes(classification(o))
   const validId=id=>typeof id==='string' && /^img-[0-9a-f]{16}$/.test(id)
   const validCoord=n=>Number.isInteger(n) && Math.abs(n)<=100000
   function rebuildAnchors() {
+    cachedReview=null
+    delete $('asset').dataset.signature
     anchors.clear()
-    for (const o of objects.values()) if (!temporary(o.id)) anchors.add(keyOf([o.x,o.y]))
+    for (const o of objects.values()) if (!temporary(o)) anchors.add(keyOf([o.x,o.y]))
   }
   function cleanObject(o) {
     if (!validCoord(o.x) || !validCoord(o.y) || !validId(o.id) ||
@@ -465,6 +511,10 @@
         !/^[\w ,.%()+-]+$/.test(o.transform)) throw Error()
     const {x,y,id,w,h,transform}=o
     const result={x,y,id,w,h,transform}
+    if (o.override!==undefined) {
+      if (!kinds.includes(o.override)) throw Error()
+      result.override=o.override
+    }
     if (Array.isArray(o.natural) && o.natural.length===2 && o.natural.every(n=>validCoord(n) && n>0))
       result.natural=o.natural
     if (o.layer && Number.isSafeInteger(o.layer.order) && [o.layer.z,o.layer.parentZ].every(
@@ -717,16 +767,117 @@
     for (const o of sightings) {
       const key=objectKey(o)
       if (objects.has(key)) {
-        if (!objects.get(key).natural) { objects.set(key,o); scheduleWrite() }
+        if (!objects.get(key).natural) {
+          Object.assign(objects.get(key),o)
+          cachedReview=null
+          delete $('asset').dataset.signature
+          scheduleWrite()
+        }
         continue
       }
       objects.set(key,o)
-      if (!temporary(o.id)) anchors.add(keyOf([o.x,o.y]))
+      if (!temporary(o)) anchors.add(keyOf([o.x,o.y]))
       session.newObjects++
     }
     data.mapping={state:'aligned',center,observations:sightings.length}
     if (before!==positions.size+objects.size) scheduleWrite()
   }
+
+  const terrainKinds=new Map([['Wall','wall'],['Obstacle','obstacle'],['Corridor','corridor'],['Possible exit','possibleExit']])
+  const intersects=(o,x,y)=>x>=o.x && x<o.x+o.w && y<=o.y && y>o.y-o.h
+  const objectsAt=(x,y)=>[...objects.values()].filter(o=>intersects(o,x,y))
+  const blocked=kind=>kind==='wall' || kind==='obstacle'
+
+  // Index anchors only. A sprite bounding box can contain transparent and
+  // traversable cells, so never expand a classification across a footprint.
+  function reviewData() {
+    if (cachedReview && cachedReview.size===objects.size && cachedReview.visits===positions.size &&
+        cachedReview.index===published && cachedReview.rev===revision) return cachedReview
+    const permanent=[], issues=new Map(), groups=new Map(), candidates=[]
+    const shared=new Map()
+    let unknown=0,transient=0
+    function flag(key,reason) {
+      if (!issues.has(key)) issues.set(key,new Set())
+      issues.get(key).add(reason)
+    }
+    for (const key of positions) {
+      const cell=published?.get(key)
+      if (cell?.walk===false) flag(key,'Visited position marked blocked in GitHub')
+      if (cell?.status==='conflict') flag(key,'Published conflict')
+    }
+    for (const o of objects.values()) {
+      const kind=classification(o)
+      if (temporary(o)) { transient++; continue }
+      const key=keyOf([o.x,o.y])
+      shared.set(key,(shared.get(key)||0)+1)
+      if (kind===kinds[0]) { unknown++; continue }
+      permanent.push({...o,kind})
+      if (published?.get(key)?.status==='conflict') flag(key,'Published conflict')
+      if (o.w!==1 || o.h!==1) {
+        flag(key,'Multi-cell graphic needs footprint review')
+        continue
+      }
+      const terrain=terrainKinds.get(kind)
+      if (!terrain) continue
+      if (!groups.has(key)) groups.set(key,new Set())
+      groups.get(key).add(terrain)
+      if (blocked(terrain) && positions.has(key)) flag(key,'Visited position labelled blocked locally')
+      const cell=published?.get(key)
+      if (cell && cell.type!=='unknown' && cell.type!==terrain) flag(key,'Local and published terrain disagree')
+      if (cell && ((cell.walk===true && blocked(terrain)) || (cell.walk===false && terrain==='corridor')))
+        flag(key,'Local terrain contradicts published walkability')
+    }
+    for (const [key,n] of shared) if (n>1) flag(key,'Multiple graphics at one anchor · inspect layers')
+    for (const [key,types] of groups) {
+      if (types.size>1) flag(key,'Conflicting local terrain labels')
+      if (!revision || !published || issues.has(key) || published.has(key)) continue
+      const terrain=[...types][0]
+      candidates.push([...parseKey(key),terrain,null,0,terrain==='corridor'?true:blocked(terrain)?false:null,[],
+        terrain==='possibleExit'?'uncertain':'preliminary'])
+    }
+    cachedReview={size:objects.size,visits:positions.size,index:published,rev:revision,
+      permanent,unknown,transient,issues,candidates}
+    return cachedReview
+  }
+
+  function publicationReport() {
+    const {permanent,unknown,transient,issues,candidates}=reviewData()
+    return JSON.stringify({
+      format:'ct-labyrinth-publication/1',status:'manual review required',
+      baseRevision:revision,referenceState:sync.state,grid:{north:'+y',east:'+x',anchor:'top left'},
+      excluded:{unclassified:unknown,temporary:transient},
+      observations:permanent,candidateTiles:candidates,
+      review:[...issues].map(([key,reasons])=>({at:parseKey(key),reasons:[...reasons],
+        reference:published?.get(key)||null}))
+    },null,2)
+  }
+
+  function showIssue() {
+    const key=$('issue').value
+    $('reasons').textContent=[...(reviewData().issues.get(key)||[])].join('\n')
+    $('inspectIssue').disabled=!key || !objectsAt(...parseKey(key)).length
+  }
+  function refreshReview() {
+    if (!$('publication').open) return
+    const {permanent,unknown,transient,issues,candidates}=reviewData()
+    $('ready').textContent=[permanent.length+' permanent · '+transient+' temporary · '+unknown+' unclassified',
+      issues.size+' coordinates to review · '+candidates.length+' proposed additions',
+      revision?'Base '+revision.slice(0,8):'Check GitHub to enable terrain suggestions.'].join('\n')
+    const selected=$('issue').value
+    $('issue').replaceChildren()
+    for (const [key,reasons] of issues) $('issue').add(new Option(key+' · '+[...reasons][0],key))
+    if (issues.has(selected)) $('issue').value=selected
+    $('issue').disabled=!issues.size
+    showIssue()
+  }
+  $('publication').ontoggle=refreshReview
+  $('issue').onchange=showIssue
+  $('inspectIssue').onclick=()=>{
+    const point=parseKey($('issue').value)
+    chooseObject(objectsAt(...point).find(o=>!temporary(o))||objectsAt(...point)[0],point)
+  }
+  $('viewReview').onclick=()=>displayReport(publicationReport())
+  $('saveReview').onclick=()=>download('labyrinth-publication-review.json',publicationReport())
 
   function coverage() {
     if (!current) return null
@@ -739,7 +890,7 @@
         const key=keyOf([x+col-Math.floor(cols/2),y+Math.floor(rows/2)-row])
         const cell=published?.get(key)
         const prior=baseline.has(key), local=positions.has(key)||anchors.has(key)
-        const review=cell && (cell.status==='conflict' || (positions.has(key) && cell.walk===false))
+        const review=cell?.status==='conflict' || reviewData().issues.has(key)
         if (cell) stats.published++
         if (cell?.status==='verified') stats.verified++
         if (review) stats.review++
@@ -752,7 +903,7 @@
     }
     const mapped=stats.published+stats.priorLocal
     const label=mapped===stats.cells?'Already recorded':mapped?'Partial coverage':'New area'
-    if (!published) stats.published=stats.verified=stats.review=null
+    if (!published) stats.published=stats.verified=null
     return {label,stats,lines}
   }
 
@@ -799,7 +950,7 @@
       const [x,y]=parseKey(key)
       if (!inside(x,y)) continue
       const cell=published?.get(key)
-      const review=cell?.status==='conflict' || (cell?.walk===false && positions.has(key))
+      const review=cell?.status==='conflict' || reviewData().issues.has(key)
       const i=review?5:positions.has(key)?4:explore.has(key)?3:cell?.status==='verified'?2:anchors.has(key)?1:0
       paths[i]+='M'+x+' '+(-y)+marks[i]
     }
@@ -827,29 +978,35 @@
     const point=new DOMPoint(e.clientX,e.clientY).matrixTransform(matrix.inverse())
     const key=keyOf([Math.round(point.x),Math.round(-point.y)])
     const cell=published?.get(key)
-    const items=[...objects.values()].filter(o=>keyOf([o.x,o.y])===key && !temporary(o.id))
+    const items=objectsAt(...parseKey(key)).filter(o=>!temporary(o))
+    $('fromCell').hidden=!items.length
+    $('fromCell').onclick=()=>chooseObject(items[0],parseKey(key))
     $('cell').textContent=[key,positions.has(key)?'Visited':'',cell?cell.type+' · '+cell.status:'',
-      ...items.map(o=>(labelsById.get(o.id)||kinds[0])+' '+o.id.slice(-6)+' '+o.w+'×'+o.h)
+      ...items.map(o=>classification(o)+' '+o.id.slice(-6)+' '+o.w+'×'+o.h)
     ].filter(Boolean).join(' · ')+(cell || items.length || positions.has(key)?'':' · No record')
   }
 
-  // Highlight the actual visible element in place. Do not clone assets or save paths.
+  // Associate existing, visible DOM elements with local placements. Never
+  // request image data or use an offscreen object for identification.
   let outlineTimer
   function clearHighlight() {
     clearTimeout(outlineTimer)
     $('highlights').replaceChildren()
   }
-  function highlight() {
-    clearHighlight()
+  function visiblePlacements() {
     const found=locate()
-    if (!found) { $('assetInfo').textContent='Map unavailable. Open the Labyrinth first.';return }
-    const box=found.view.getBoundingClientRect()
+    if (!found) return []
+    const box=found.view.getBoundingClientRect(), boardBox=found.board.getBoundingClientRect()
+    const pitch=boardBox.height/1000
+    const matches=[]
+    if (!pitch) return matches
     for (const img of found.board.querySelectorAll('img')) {
       const r=img.getBoundingClientRect()
       if (!img.naturalWidth || !r.width || !r.height || r.left<box.left || r.right>box.right ||
-          r.top<box.top || r.bottom>box.bottom || !visibleBox(img,r,box) ||
-          img.checkVisibility && !img.checkVisibility({opacityProperty:true,visibilityProperty:true}) ||
-          assetId(img)!==$('asset').value) continue
+          r.top<box.top || r.bottom>box.bottom || img.closest('[hidden],[inert],a[href*="profiles.php"]') ||
+          img.checkVisibility && !img.checkVisibility({opacityProperty:true,visibilityProperty:true})) continue
+      const clip=visibleBox(img,r,box)
+      if (!clip || clip[2]-clip[0]<r.width-.1 || clip[3]-clip[1]<r.height-.1) continue
       const stack=document.elementsFromPoint(r.left+r.width/2,r.top+r.height/2)
       const rank=stack.indexOf(img)
       if ((rank<0?stack:stack.slice(0,rank)).some(el=>{
@@ -857,10 +1014,33 @@
         const css=getComputedStyle(el)
         return css.opacity==='1' && css.backgroundColor.startsWith('rgb(')
       })) continue
-      const mark=document.createElement('div')
-      mark.style.cssText='position:fixed;outline:2px solid #ffcf65;left:'+r.left+'px;top:'+r.top+
-        'px;width:'+r.width+'px;height:'+r.height+'px;pointer-events:none'
-      $('highlights').append(mark)
+      const numbers=[r.left-boardBox.left,r.top-boardBox.top,r.width,r.height]
+      if (numbers.some(n=>Math.abs(n-Math.round(n/pitch)*pitch)>.5)) continue
+      const [x,row,w,h]=numbers.map(n=>Math.round(n/pitch))
+      const style=getComputedStyle(img)
+      const key=objectKey({x,y:500-row,id:assetId(img),w,h,
+        transform:[style.transform,style.rotate,style.scale].join(' ')})
+      const o=objects.get(key)
+      if (o) matches.push({o,r})
+    }
+    return matches
+  }
+
+  function mark(r,text='') {
+    const node=document.createElement('div')
+    node.style.cssText='position:fixed;outline:2px solid #ffcf65;left:'+r.left+'px;top:'+r.top+
+      'px;width:'+r.width+'px;height:'+r.height+'px;pointer-events:none'
+    if (text) {
+      const badge=document.createElement('strong')
+      badge.textContent=text
+      node.append(badge)
+    }
+    $('highlights').append(node)
+  }
+  function highlight(single) {
+    clearHighlight()
+    for (const {o,r} of visiblePlacements()) {
+      if (single?objectKey(o)===$('placement').value:o.id===$('asset').value) mark(r)
     }
     if (!$('highlights').childElementCount) {
       $('assetInfo').textContent='No fully visible match. Try again when the asset is in view.'
@@ -869,49 +1049,190 @@
     hide(true)
     outlineTimer=setTimeout(clearHighlight,4500)
   }
-  $('locate').onclick=highlight
+  $('locate').onclick=()=>highlight(false)
+  $('single').onclick=()=>highlight(true)
+  $('scan').onclick=()=>{
+    clearHighlight()
+    const seen=new Set(), badges=new Map()
+    $('gallery').replaceChildren()
+    for (const {o,r} of visiblePlacements()) {
+      if (seen.has(o.id)) continue
+      seen.add(o.id)
+      const number=String(seen.size)
+      const location=keyOf([o.x,o.y])
+      if (!badges.has(location)) badges.set(location,{r,numbers:[]})
+      badges.get(location).numbers.push(number)
+      const button=document.createElement('button')
+      button.textContent=number+' · '+o.id.slice(-6)+' · '+o.w+'×'+o.h
+      button.onclick=()=>chooseObject(o)
+      $('gallery').append(button)
+    }
+    for (const {r,numbers} of badges.values()) mark(r,numbers.join('/'))
+    $('galleryHint').textContent=seen.size?
+      'Reopen Mapper and select a number from this scan. Each number marks one example.':
+      'No recorded matches visible. Record a settled view first.'
+    if (seen.size) {
+      hide(true)
+      outlineTimer=setTimeout(clearHighlight,8000)
+    }
+  }
   window.addEventListener('scroll',clearHighlight,true)
   window.addEventListener('resize',clearHighlight)
-  for (const kind of kinds) $('kind').add(new Option(kind,kind))
-  function describeAsset() {
+  $('override').add(new Option('Use ID default',''))
+  for (const kind of kinds) {
+    $('kind').add(new Option(kind,kind))
+    $('override').add(new Option(kind,kind))
+  }
+
+  function chooseObject(o,point) {
+    if (!o || !objects.has(objectKey(o))) return
+    $('catalogue').open=true
+    catalogue()
+    $('asset').value=o.id
+    describeAsset(objectKey(o))
+    if (point) showStack(...point)
+    $('placement').scrollIntoView({block:'nearest'})
+  }
+
+  function showStack(x,y) {
+    const key=keyOf([x,y])
+    const layers=objectsAt(x,y)
+    const z=n=>Number(n)||0
+    layers.sort((a,b)=>z(a.layer?.parentZ)-z(b.layer?.parentZ) ||
+      z(a.layer?.z)-z(b.layer?.z) || z(a.layer?.order)-z(b.layer?.order))
+    $('stackInfo').textContent=[key,layers.length+' overlapping bounds · estimated back to front',
+      ...(reviewData().issues.get(key)||[])].join('\n')
+    $('stack').replaceChildren()
+    for (const o of layers) {
+      const button=document.createElement('button')
+      const l=o.layer
+      button.textContent=o.id.slice(-6)+' · '+classification(o)+' · '+o.x+','+o.y+
+        (l?' · z '+l.parentZ+'/'+l.z+' · DOM '+l.order:' · order unknown')
+      button.setAttribute('aria-pressed',String(objectKey(o)===$('placement').value))
+      button.onclick=()=>chooseObject(o,[x,y])
+      $('stack').append(button)
+    }
+    for (const btn of $('footprint').children) btn.setAttribute('aria-pressed',String(btn.dataset.at===key))
+  }
+
+  function describePlacement() {
+    const o=objects.get($('placement').value)
+    $('override').disabled=$('single').disabled=!o
+    $('footprint').replaceChildren()
+    $('stack').replaceChildren()
+    $('stackInfo').textContent=$('placementInfo').textContent=''
+    if (!o) return
+    $('override').value=o.override||''
+    $('placementInfo').textContent=[classification(o)+' · '+(temporary(o)?'temporary':classification(o)===kinds[0]?'needs classification':'permanent'),
+      'NW '+o.x+','+o.y+' → SE '+(o.x+o.w-1)+','+(o.y-o.h+1)+' · '+o.w+'×'+o.h,
+      o.natural?'Original '+o.natural.join('×')+' px':'Original dimensions unknown',
+      'Transform · '+o.transform].join('\n')
+    // Limit button count for unusually large imported footprints.
+    const w=Math.min(16,o.w),h=Math.min(16,o.h)
+    if (w!==o.w || h!==o.h) $('placementInfo').textContent+='\nShowing the north-west '+w+'×'+h+' cells.'
+    $('footprint').style.gridTemplateColumns='repeat('+w+', 46px)'
+    for (let j=0;j<h;j++) for (let i=0;i<w;i++) {
+      const x=o.x+i,y=o.y-j
+      const button=document.createElement('button')
+      button.dataset.at=keyOf([x,y])
+      button.textContent=x+'\n'+y
+      button.onclick=()=>showStack(x,y)
+      $('footprint').append(button)
+    }
+    showStack(o.x,o.y)
+  }
+  function describeAsset(preferred) {
     const id=$('asset').value
     const matches=[...objects.values()].filter(o=>o.id===id)
-    $('kind').disabled=$('locate').disabled=!matches.length
+    $('kind').disabled=$('locate').disabled=$('placement').disabled=!matches.length
     $('kind').value=labelsById.get(id)||kinds[0]
-    const example=matches.find(o=>o.natural)||matches[0]
-    $('assetInfo').textContent=example?[id,matches.length+' placements',
-      example.w+'×'+example.h+' cells',example.natural?example.natural.join('×')+' px':'',
-      example.layer?'CSS z '+example.layer.z+' / parent '+example.layer.parentZ:''].filter(Boolean).join(' · '):
-      'No local graphics yet.'
+    $('assetInfo').textContent=matches.length?id+' · '+matches.length+' placements · '+
+      matches.filter(o=>o.override).length+' overrides':'No local graphics yet.'
+    $('placement').replaceChildren()
+    for (const o of matches) $('placement').add(new Option(o.x+','+o.y+' · '+o.w+'×'+o.h+' · '+classification(o)+
+      (o.override?' *':''),objectKey(o)))
+    if (preferred && objects.get(preferred)?.id===id) $('placement').value=preferred
+    describePlacement()
   }
+  // Metadata-only silhouettes give an offline size comparison without storing game art.
+  function drawCards() {
+    const groups=new Map()
+    for (const o of objects.values()) {
+      const group=temporary(o)?'temporary':classification(o)===kinds[0]?'unknown':'permanent'
+      const filter=$('filter').value
+      if (filter!=='all' && filter!==group && !(filter==='multi' && o.w*o.h>1)) continue
+      const key=[o.id,o.w,o.h,classification(o)].join()
+      if (!groups.has(key)) groups.set(key,{o,group,n:0})
+      groups.get(key).n++
+    }
+    $('cards').replaceChildren()
+    for (const {o,group,n} of groups.values()) {
+      const card=document.createElement('button')
+      card.dataset.group=group
+      card.dataset.asset=o.id
+      card.textContent=o.id.slice(-6)+' · '+n
+      const icon=document.createElementNS(svgNS,'svg')
+      icon.setAttribute('viewBox',[-.1,-.1,o.w+.2,o.h+.2].join(' '))
+      const path=document.createElementNS(svgNS,'path')
+      let d='M0 0H'+o.w+'V'+o.h+'H0Z'
+      for (let x=1;x<Math.min(16,o.w);x++) d+='M'+x+' 0V'+o.h
+      for (let y=1;y<Math.min(16,o.h);y++) d+='M0 '+y+'H'+o.w
+      path.setAttribute('d',d)
+      path.setAttribute('fill','none')
+      path.setAttribute('stroke',group==='temporary'?'#bfc9d1':group==='unknown'?'#fdc979':'#65e4ca')
+      path.setAttribute('vector-effect','non-scaling-stroke')
+      icon.append(path)
+      const info=document.createElement('small')
+      info.textContent=o.w+'×'+o.h+' · '+classification(o)
+      card.append(icon,info)
+      card.onclick=()=>chooseObject(o)
+      $('cards').append(card)
+    }
+    if (!groups.size) $('cards').textContent='No matching graphics.'
+  }
+  $('filter').onchange=drawCards
   function catalogue() {
     if (!$('catalogue').open) return
-    const id=$('asset').value
+    const id=$('asset').value, preferred=$('placement').value
     const entries=count([...objects.values()].map(o=>o.id))
     const signature=JSON.stringify([entries,[...labelsById]])
     if ($('asset').dataset.signature===signature) return
     $('asset').dataset.signature=signature
+    drawCards()
+    const {permanent,unknown,transient}=reviewData()
+    $('inventory').textContent=permanent.length+' permanent · '+transient+' temporary · '+unknown+' unclassified'
     $('asset').replaceChildren()
     for (const [key,n] of entries) $('asset').add(new Option(key.slice(-8)+' · '+n+' · '+(labelsById.get(key)||kinds[0]),key))
     if (entries.some(([key])=>key===id)) $('asset').value=id
-    describeAsset()
+    describeAsset(preferred)
   }
   $('catalogue').ontoggle=catalogue
-  $('asset').onchange=describeAsset
-  $('kind').onchange=()=>{
-    const id=$('asset').value
-    if (!validId(id)) return
-    labelsById.set(id,$('kind').value)
+  $('asset').onchange=()=>describeAsset()
+  $('placement').onchange=describePlacement
+  function saveLabels() {
     rebuildAnchors()
     baseline=known()
     persist()
     updatePanel()
   }
+  $('kind').onchange=()=>{
+    const id=$('asset').value
+    if (!validId(id)) return
+    labelsById.set(id,$('kind').value)
+    saveLabels()
+  }
+  $('override').onchange=()=>{
+    const o=objects.get($('placement').value)
+    if (!o) return
+    if ($('override').value) o.override=$('override').value
+    else delete o.override
+    saveLabels()
+  }
 
 
   function updatePanel() {
     $('file').disabled=recording
-    if (!panel.hidden) { drawOverview(); catalogue() }
+    if (!panel.hidden) { drawOverview(); catalogue(); refreshReview() }
     const c=coverage()
     const summary=c?(synced?'':'Last aligned · ')+keyOf(current.center)+' · '+c.label:'Waiting for aligned position'
     const stats=c?.stats
@@ -919,7 +1240,7 @@
       summary,
       c && current.cols+' × '+current.rows+' · Published '+(published?stats.published:'?')+
         ' · Prior local '+stats.priorLocal+' · New '+stats.newLocal,
-      c && 'Unverified '+(published?stats.cells-stats.verified:'?')+' · Review '+(published?stats.review:'?')+
+      c && 'Unverified '+(published?stats.cells-stats.verified:'?')+' · Review '+(published?stats.review:stats.review+' local')+
         ' · Unseen '+stats.unseen,
       objects.size+' objects · '+new Set([...objects.values()].map(o=>o.id)).size+' asset IDs',
       session && session.newObjects+' new objects · '+session.recovered+' recovered · '+session.held+' held frames · '+session.gaps.length+' gaps',
@@ -933,12 +1254,13 @@
   }
 
   function localReport() {
-    const active=[...objects.values()].filter(o=>!temporary(o.id))
+    const active=[...objects.values()].filter(o=>!temporary(o))
     return JSON.stringify({format:'ct-labyrinth-observations/4',network:sync,
-      classifications:Object.fromEntries(labelsById),temporaryObjects:[...objects.values()].filter(o=>temporary(o.id)),grid:{east:'+x',north:'+y',anchor:'top left'},
+      classifications:Object.fromEntries(labelsById),temporaryObjects:[...objects.values()].filter(o=>temporary(o)),grid:{east:'+x',north:'+y',anchor:'top left'},
       status:'unverified',publishedRevision:revision,latest:current,coverage:coverage()?.stats,
       session,positions:[...positions].map(parseKey),objects:active,
       assetCounts:count(active.map(o=>o.id)),
+      conflicts:[...reviewData().issues].map(([key,reasons])=>({at:parseKey(key),reasons:[...reasons]})),
       review:published?[...positions].filter(k=>published.get(k)?.walk===false).map(parseKey):null},null,2)
   }
   function download(filename,content) {
@@ -958,6 +1280,12 @@
     try {
       localStorage.removeItem(storageKey)
       labelsById.clear()
+      cachedReview=null
+      $('gallery').replaceChildren()
+      $('galleryHint').textContent='Scan while stationary to inspect the current viewport.'
+      $('fromCell').hidden=true
+      $('cell').textContent='Tap the overview to inspect a coordinate.'
+      delete $('asset').dataset.signature
       objects.clear()
       clearHighlight()
       positions.clear()
@@ -1331,7 +1659,7 @@
     current=previous=null
     synced=false
     session={accepted:0,held:0,recovered:0,newObjects:0,gaps:[]}
-    metrics={version:'4.2.0',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
+    metrics={version:'4.3.0',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
       crossings:[],passes:[],coordinateUpdates:[],graphicUpdates:[],scans:0}
     area.hidden=true
     recording=true
