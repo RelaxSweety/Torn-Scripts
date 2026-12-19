@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Christmas Town — Map rendering probe
 // @namespace    https://github.com/RelaxSweety/Torn-Scripts
-// @version      4.0.0
+// @version      4.1.0
 // @updateURL    https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
 // @downloadURL  https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
-// @description  Automatic Mapper v4 for the Labyrinth. Compare local observations with GitHub and export diagnostics.
+// @description  Automatic Mapper v4.1 for the Labyrinth. Compare local observations with GitHub and export diagnostics.
 // @match        https://www.torn.com/*
 // @match        https://torn.com/*
 // @run-at       document-idle
@@ -39,7 +39,7 @@
     </style>
     <button id="open">Mapper</button>
     <section hidden>
-      <b>Labyrinth · Automatic Mapper v4</b>
+      <b>Labyrinth · Automatic Mapper v4.1</b>
       <p id="status" role="status">Only start inside the Labyrinth. Observations stay on this device.</p>
       <button id="start">Start recording</button><button id="stop" disabled>Stop recording</button>
       <button id="hide">Minimize</button>
@@ -73,7 +73,7 @@
     if (!nodes.has(el)) nodes.set(el,++sequence)
     return nodes.get(el)
   }
-  const report=()=>'{"format":"ct-render-probe/3","units":"CSS px from viewport top left, right/down positive","samples":[\n'+samples.join(',\n')+'\n]}'
+  const report=()=>'{"format":"ct-render-probe/3","units":"CSS px from viewport top left, right/down positive","adaptive":'+JSON.stringify({...metrics,recovered:session?.recovered,unresolvedGaps:session?.gaps})+',"samples":[\n'+samples.join(',\n')+'\n]}'
   const hide = minimized => {
     panel.hidden = minimized
     $('open').hidden = !minimized
@@ -326,7 +326,17 @@
   }
 
   // Read only a complete numeric pair immediately above the viewport.
+  function labelPair(el,box) {
+    if (!el?.isConnected || el.closest('input,textarea,[role=log],[contenteditable],a[href*="profiles.php"]')) return null
+    const r=el.getBoundingClientRect()
+    if (!r.width || !r.height || r.height>65 || r.width>box.width+32 || r.bottom>box.top+3 ||
+        r.bottom<box.top-65 || r.left>=box.right || r.right<=box.left || r.bottom<=0) return null
+    const m=el.innerText?.trim().match(/^(?:x\s*[:=]?\s*)?(-?\d{1,5})\s*[,;|]\s*(?:y\s*[:=]?\s*)?(-?\d{1,5})$/i)
+    return m ? [+m[1],+m[2]] : null
+  }
   function readout(box) {
+    const cached=labelPair(labelNode,box)
+    if (cached) return cached
     const pairs=new Map()
     for (let y=box.top-6;y>=Math.max(0,box.top-65);y-=10) {
       for (let x=box.left+8;x<Math.min(innerWidth,box.right);x+=16) {
@@ -336,12 +346,14 @@
           if (el===host || el.closest('input,textarea,[role=log],[contenteditable],a[href*="profiles.php"]')) break
           const r=el.getBoundingClientRect()
           if (r.height>65 || r.width>box.width+32 || r.bottom>box.top+3) break
-          const match=el.innerText?.trim().match(/^(?:x\s*[:=]?\s*)?(-?\d{1,5})\s*[,;|]\s*(?:y\s*[:=]?\s*)?(-?\d{1,5})$/i)
-          if (match) pairs.set(match[1]+','+match[2],[+match[1],+match[2]])
+          const pair=labelPair(el,box)
+          if (pair) pairs.set(keyOf(pair),{pair,el})
         }
       }
     }
-    return pairs.size===1 ? [...pairs.values()][0] : null
+    const match=pairs.size===1 ? [...pairs.values()][0] : null
+    watchLabel(match?.el || null)
+    return match?.pair || null
   }
 
   function layout() {
@@ -505,8 +517,7 @@
     return {center,cols,rows,sightings}
   }
 
-  function observe(data) {
-    const frame=project(data)
+  function observe(data,frame=project(data)) {
     synced=!frame.reason
     if (!synced) {
       session.held++
@@ -520,7 +531,7 @@
     }
     // A revisit counts earlier observations in this recording as prior coverage.
     if (!previous || previous.series!==data.series || keyOf(previous.center)!==keyOf(center)) baseline=known()
-    previous={series:data.series,center}
+    previous={series:data.series,center,at:data.elapsedMs}
     current={center,cols:frame.cols,rows:frame.rows}
     const before=positions.size+objects.size
     positions.add(keyOf(center))
@@ -533,7 +544,7 @@
       session.newObjects++
     }
     data.mapping={state:'aligned',center,observations:sightings.length}
-    if (before!==positions.size+objects.size) persist()
+    if (before!==positions.size+objects.size) scheduleWrite()
   }
 
   function coverage() {
@@ -575,7 +586,7 @@
       c && 'Unverified '+(published?stats.cells-stats.verified:'?')+' · Review '+(published?stats.review:'?')+
         ' · Unseen '+stats.unseen,
       objects.size+' objects · '+new Set([...objects.values()].map(o=>o.id)).size+' asset IDs',
-      session && session.newObjects+' new objects · '+session.held+' held frames · '+session.gaps.length+' gaps',
+      session && session.newObjects+' new objects · '+session.recovered+' recovered · '+session.held+' held frames · '+session.gaps.length+' gaps',
       sourceStatus,storageWarning
     ].filter(Boolean).join('\n')
     $('coverage').textContent=c?c.lines.join('\n'):'No synchronized position yet'
@@ -634,7 +645,211 @@
     for (const id of ['save','show','clear']) $(id).disabled=recording || !samples.length
   }
 
+  // Input only schedules observations. It never supplies a direction or a cell.
+  const HOLD=350, TAIL=1250, WINDOW=3000
+  const presses=new Map()
+  let metrics,raf=0,until=0,writeTimer=0,labelNode=null,labelChanged=false
+  let labels=[],waiting=[],priorLabel=null,priorOffset=null,gridPoint=null,motion=null
+  let lastInput=null,lastGraphic=null,settleTimer=0,passedPoint=null
+  const elapsed=()=>Math.round(performance.now()-started)
+  const mode=()=>presses.size
+    ? ([...presses.values()].some(p=>elapsed()-p.at>=HOLD)?'continuous':'press')
+    : performance.now()<until?'settling':'idle'
+
+  function flush() {
+    if (!writeTimer) return
+    clearTimeout(writeTimer)
+    writeTimer=0
+    persist()
+  }
+  function scheduleWrite() {
+    if (!writeTimer) writeTimer=setTimeout(flush,750)
+  }
+  function animate() {
+    raf=0
+    if (!recording || document.hidden) return
+    tick()
+    if (recording && (presses.size || performance.now()<until)) requestFrame()
+  }
+  function requestFrame() {
+    if (!raf && recording && !document.hidden) raf=requestAnimationFrame(animate)
+  }
+  function boost(ms=TAIL) {
+    until=Math.max(until,performance.now()+ms)
+    requestFrame()
+  }
+  function beginInput(id,type) {
+    if (!recording || !view || presses.has(id)) return
+    const at=elapsed()
+    const entry={type,at,rapid:lastInput!==null && at-lastInput<HOLD}
+    lastInput=at
+    presses.set(id,entry)
+    metrics.inputs.push(entry)
+    boost()
+  }
+  function endInput(id,cancelled=false) {
+    const entry=presses.get(id)
+    if (!entry) return
+    presses.delete(id)
+    entry.durationMs=elapsed()-entry.at
+    entry.kind=entry.durationMs>=HOLD?'hold':'tap'
+    entry.cancelled=cancelled
+    if (recording) {
+      boost()
+      clearTimeout(settleTimer)
+      if (!presses.size) settleTimer=setTimeout(()=>{
+        if (recording && !presses.size) { dirty=true; tick() }
+      },TAIL)
+    }
+  }
+  function cancelInputs() {
+    for (const id of presses.keys()) endInput(id,true)
+  }
+  const passive={capture:true,passive:true}
+  const excluded='input,textarea,select,[contenteditable],[role=textbox],[role=log],[role=dialog],a[href],button[type=submit]'
+  document.addEventListener('pointerdown',e=>{
+    if (!recording || !view?.contains(e.target) || e.button!==0 || e.target.closest(excluded)) return
+    beginInput(e.pointerId,['mouse','touch','pen'].includes(e.pointerType)?e.pointerType:'pointer')
+  },passive)
+  document.addEventListener('pointerup',e=>endInput(e.pointerId),passive)
+  document.addEventListener('pointercancel',e=>endInput(e.pointerId,true),passive)
+  document.addEventListener('keydown',e=>{
+    if (!recording || !view || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.isComposing ||
+        !(e.target===document.body || view.contains(e.target)) || e.target.closest(excluded)) return
+    if (/^(Arrow(Left|Right|Up|Down)|Key[WASD])$/.test(e.code)) beginInput(e.code,'keyboard')
+  },passive)
+  document.addEventListener('keyup',e=>endInput(e.code),passive)
+  window.addEventListener('blur',cancelInputs)
+  window.addEventListener('pagehide',()=>{cancelInputs(); flush()})
+
+  const labelObserver=new MutationObserver(()=>{
+    if (!recording || !view) return
+    labelChanged=true
+    noteLabel(labelPair(labelNode,view.getBoundingClientRect()))
+    boost()
+  })
+  function watchLabel(el) {
+    if (el===labelNode) return
+    labelObserver.disconnect()
+    labelNode=el
+    if (el) labelObserver.observe(el,{childList:true,characterData:true,subtree:true})
+  }
+  function noteLabel(pair) {
+    if (!pair || keyOf(pair)===priorLabel) return
+    priorLabel=keyOf(pair)
+    const at=elapsed()
+    labels.push({key:priorLabel,at})
+    if (metrics) metrics.coordinateUpdates.push({at,position:pair,afterInputMs:lastInput===null?null:at-lastInput})
+  }
+  function closeMotion() {
+    if (!motion) return
+    motion.durationMs=motion.last-motion.at
+    metrics.movements.push(motion)
+    motion=null
+  }
+  function resetTracking() {
+    closeMotion()
+    labels=[]
+    waiting=[]
+    passedPoint=gridPoint=priorOffset=priorLabel=lastInput=lastGraphic=null
+    labelChanged=false
+    watchLabel(null)
+  }
+
+  // Each animation frame reads two rectangles. Full scans wait for an
+  // observed grid landing, a settled board, or a relevant rendering change.
+  function track(offset,pitch) {
+    const at=elapsed()
+    const changed=priorOffset && keyOf(offset)!==keyOf(priorOffset)
+    if (changed) {
+      boost(450)
+      if (!motion) motion={at,last:at,mode:mode(),afterInputMs:lastInput===null?null:at-lastInput}
+      motion.last=at
+    } else if (motion && at-motion.last>=180) closeMotion()
+    priorOffset=offset
+    const point=offset.map(n=>Math.round(n/pitch))
+    const aligned=offset.every((v,i)=>Math.abs(v-point[i]*pitch)<=.5)
+    // Log passage between two fractional frames without inventing a tile
+    // observation. Only a real aligned snapshot can be mapped.
+    if (!aligned) {
+      if (!passedPoint) return false
+      const crossed=offset.map((v,i)=>{
+        const distance=(v-passedPoint[i]*pitch)/pitch
+        return Math.trunc(distance)
+      })
+      if (!crossed.some(Boolean)) return false
+      passedPoint=passedPoint.map((v,i)=>v+crossed[i])
+      metrics.passes.push({at,delta:crossed,mode:mode()})
+      return true
+    }
+    passedPoint=point
+    const crossed=gridPoint && keyOf(gridPoint)!==keyOf(point)
+    if (crossed) {
+      const delta=point.map((v,i)=>v-gridPoint[i])
+      metrics.crossings.push({at,delta,mode:mode(),cells:Math.abs(delta[0])+Math.abs(delta[1]),
+        afterInputMs:lastInput===null?null:at-lastInput})
+    }
+    gridPoint=point
+    return !!crossed
+  }
+
+  // Match actual label transitions to observed board frames, in order.
+  // Never reuse a consumed label or cross an accepted position/series boundary.
+  function reconcile(data) {
+    const now=data.elapsedMs
+    const fresh=entry=>now-entry.at<=WINDOW
+    labels=labels.filter(fresh)
+    waiting=waiting.filter(fresh)
+    noteLabel(data.layout.readout)
+    const frame=project(data)
+    const canMatch=!!previous && previous.series===data.series
+    if (canMatch) {
+      for (const entry of waiting.slice()) {
+        if (entry.at<previous.at || entry.key===keyOf(previous.center)) continue
+        const label=labels.find(l=>l.key===entry.key && l.at>=previous.at)
+        if (!label) continue
+        const raw=JSON.parse(samples[entry.index])
+        acceptRecovered(raw,entry.center,label)
+        const encoded=JSON.stringify(raw)
+        bytes+=encoded.length-samples[entry.index].length
+        samples[entry.index]=encoded
+        labels=labels.slice(labels.indexOf(label)+1)
+        waiting=waiting.filter(w=>w.index>entry.index)
+      }
+    }
+    if (!frame.reason) {
+      observe(data,frame)
+      labels=[]
+      waiting=[]
+    } else if (canMatch && frame.reason==='Waiting for coordinate agreement' && !data.truncated &&
+               keyOf(frame.center)!==keyOf(previous.center)) {
+      const key=keyOf(frame.center)
+      const label=labels.find(l=>l.key===key && l.at>=previous.at)
+      if (label) {
+        acceptRecovered(data,frame.center,label)
+        labels=labels.slice(labels.indexOf(label)+1)
+        waiting=[]
+      } else {
+        observe(data,frame)
+        waiting.push({key,center:frame.center,index:samples.length,at:now})
+      }
+    } else observe(data,frame)
+  }
+
+  function acceptRecovered(data,center,label) {
+    const frame=project({...data,layout:{...data.layout,readout:center}})
+    if (frame.reason) return
+    if (data.mapping) session.held--
+    observe(data,frame)
+    data.mapping.state='recovered'
+    data.mapping.labelAtMs=label.at
+    data.mapping.coordinateDelayMs=label.at-data.elapsedMs
+    session.recovered++
+  }
+
   function detach() {
+    resetTracking()
+    cancelInputs()
     observer.disconnect()
     board=view=last=null
     if (recording) synced=false
@@ -651,6 +866,12 @@
     dirty=true
   }
   const observer=new MutationObserver(mutations)
+  document.addEventListener('load',event=>{
+    if (recording && event.target.localName==='img' && view?.contains(event.target)) {
+      dirty=true
+      boost(250)
+    }
+  },passive)
 
   function capture(force=false) {
     if (!recording) return
@@ -679,32 +900,42 @@
       renderStatus('Map out of view. Recording will resume when visible.')
       return
     }
-    const key=[round(b.left-r.left),round(b.top-r.top),r.width,r.height,b.height,innerWidth,innerHeight].join()
-    if (key!==pending) dirty=true
-    // Sample completed grid steps promptly. Let fractional animation frames settle.
-    if (!force && key!==pending && last && last.layout.offset.some((v,i)=>{
-      const distance=([b.left-r.left,b.top-r.top][i]-v)/last.layout.pitch
-      return Math.abs(distance-Math.round(distance))>.015
-    })) {
-      pending=key
+    const bounds=[r.width,r.height,b.width,b.height,innerWidth,innerHeight].join()
+    if (pending!==null && bounds!==pending) {
+      resetTracking()
+      last=null
+      series++
+      signature=''
       dirty=true
-      return
     }
-    pending=key
-    // Header coordinates may settle independently of mutations inside the board.
-    if (!force && !dirty && now-lastCheck<(synced?600:180)) return
+    pending=bounds
+    const offset=[round(b.left-r.left),round(b.top-r.top)]
+    const crossing=track(offset,b.height/1000)
+    // A replaced header may leave the previous node detached mid-hold.
+    if (labelNode && !labelNode.isConnected) {
+      watchLabel(null)
+      labelChanged=true
+    }
+    if (labelChanged) noteLabel(labelPair(labelNode,r))
+    const fractional=offset.some(n=>Math.abs(n-Math.round(n*1000/b.height)*b.height/1000)>.5)
+    if (!force && last && !crossing) {
+      if (fractional && motion && now-started-motion.last<180) return
+      if (!labelChanged && now-lastCheck<(dirty?90:synced?600:180)) return
+    }
+    labelChanged=false
+    metrics.scans++
     lastCheck=now
     dirty=false
     const geometry=layout()
+    noteLabel(geometry.readout)
     const data=inspect()
     data.layout=geometry
+    // An image replacement can leave all sprites undecoded on the first
+    // animation frame. Check again without losing the observed board step.
+    if (data.items.some(i=>!i.natural[0])) dirty=true
     const fingerprint=JSON.stringify(data)
     if (signature===fingerprint && (!force || (!added && !removed))) return
     signature=fingerprint
-    if (last && (last.selection.join()!==data.selection.join() || last.layout.pitch!==geometry.pitch)) {
-      series++
-      last=null
-    }
     data.series=series
     data.elapsedMs=Math.round(now-started)
     data.mutations={added,removed}
@@ -713,7 +944,15 @@
       data.comparison=compare(last,data)
       data.movement=movement(last,data)
     }
-    observe(data)
+    const graphic=data.items.map(i=>[i.id,i.xy,i.display,i.natural,i.transform].join()).join('|')
+    if (lastGraphic!==null && graphic!==lastGraphic) {
+      const cross=metrics.crossings[metrics.crossings.length-1]
+      metrics.graphicUpdates.push({at:data.elapsedMs,afterInputMs:lastInput===null?null:data.elapsedMs-lastInput,
+        afterCrossingMs:cross?data.elapsedMs-cross.at:null})
+    }
+    lastGraphic=graphic
+    data.mode=mode()
+    reconcile(data)
     last=data
     // Store compact strings instead of keeping every DOM snapshot alive.
     const encoded=JSON.stringify(data)
@@ -736,6 +975,10 @@
   function finish(message) {
     recording=false
     clearInterval(timer)
+    clearTimeout(settleTimer)
+    cancelAnimationFrame(raf)
+    raf=until=0
+    flush()
     detach()
     hide(false)
     renderStatus(message+' '+samples.length+' samples.')
@@ -745,13 +988,15 @@
     baseline=known()
     current=previous=null
     synced=false
-    session={accepted:0,held:0,newObjects:0,gaps:[]}
+    session={accepted:0,held:0,recovered:0,newObjects:0,gaps:[]}
+    metrics={version:'4.1.0',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
+      crossings:[],passes:[],coordinateUpdates:[],graphicUpdates:[],scans:0}
     area.hidden=true
     recording=true
     refreshPublished()
     started=performance.now()
     retryAt=0
-    timer=setInterval(()=>tick(),90)
+    timer=setInterval(()=>{if (!raf) tick()},90)
     tick(true)
     if (recording && view) hide(true)
   }
@@ -760,7 +1005,11 @@
     tick(true)
     if (recording) finish('Recording stopped.')
   }
-  document.addEventListener('visibilitychange',()=>{ if (recording) tick(true) })
+  document.addEventListener('visibilitychange',()=>{
+    if (!recording) return
+    if (document.hidden) { flush(); cancelAnimationFrame(raf); raf=0 }
+    tick(true)
+  })
   $('show').onclick=()=>displayReport(report())
   $('save').onclick=()=>download('ct-render-probe.json',report())
   $('clear').onclick = () => {
