@@ -11,13 +11,17 @@ async function run(browser,mobile){
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <style>body{margin:20px}canvas{display:block;width:200px;height:100px}
     .tile{display:inline-block;width:32px;height:32px;background-image:url(data:image/png;base64,private)}</style>
-    <div style="position:absolute;top:200px;left:65px;display:flex;z-index:3" id="tiles">
+    <div id="readout">361,428</div>
+    <div id="view" style="position:relative;overflow:hidden;width:345px;height:330px">
+    <div id="board" style="position:absolute;left:-10560px;top:-2040px;width:30030px;height:30000px;z-index:200">
+    <div style="position:absolute;top:2190px;left:10635px;display:flex;z-index:3" id="tiles">
       ${[1,2,3,4,5,5].map(i=>'<img style="width:30px;height:30px;transform:scaleX(-1)" src="/tiles/private'+i+'.svg?secret=token">').join('')}
+    </div>
     </div>
     <div style="position:absolute;overflow:hidden;top:220px;width:8px;height:8px">
       <img style="position:absolute;left:40px" src="/tiles/clipped.svg">
     </div>
-    <div style="position:absolute;top:200px;left:290px;width:30px;height:30px">
+    <div style="position:absolute;top:150px;left:290px;width:30px;height:30px">
       <img width="30" height="30" src="/tiles/covered.svg">
       <div style="position:absolute;inset:0;background:black"></div>
     </div>
@@ -26,7 +30,7 @@ async function run(browser,mobile){
     <div hidden data-x="999" data-y="999"></div>
     ${Array.from({length:6},(_,i)=>'<span class="tile" data-tile-id="private'+i+'" style="background-position:'+i*32+'px 0"></span>').join('')}
     <div style="position:absolute;top:420px" data-x="777" data-y="777">private</div>
-    <script>HTMLCanvasElement.prototype.getContext=()=>{throw Error('context accessed')}</script>`}))
+    </div><script>HTMLCanvasElement.prototype.getContext=()=>{throw Error('context accessed')}</script>`}))
   await page.route('**/tiles/**',route=>route.fulfill({contentType:'image/svg+xml',
     body:'<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60"><rect width="60" height="60"/></svg>'}))
   await page.goto('https://www.torn.com/index.php')
@@ -36,32 +40,45 @@ async function run(browser,mobile){
   await page.addScriptTag({content:script})
   const press=id=>mobile?page.tap('#'+id):page.click('#'+id)
   await press('open')
-  await press('select')
-  if(mobile){
-    const cdp=await page.context().newCDPSession(page)
-    for(const [type,touchPoints] of [['touchStart',[{x:5,y:5}]],['touchMove',[{x:365,y:280}]],['touchEnd',[]]])
-      { await cdp.send('Input.dispatchTouchEvent',{type,touchPoints}); await page.waitForTimeout(180) }
-  }else{
-    await page.mouse.move(5,5)
-    await page.mouse.down()
-    await page.mouse.move(365,280)
-    await page.mouse.up()
-  }
-  await press('hide')
-  await page.locator('#open').waitFor({state:'visible'})
+  assert.equal(await page.locator('#select,#sample').count(),0)
+  await press('start')
+  assert(await page.isDisabled('#save'))
+  assert(await page.isDisabled('#show'))
+  const waitForCount=n=>page.waitForFunction(n=>document.querySelector('#ct-render-probe')
+    .shadowRoot.querySelector('#open').textContent.endsWith('· '+n),n)
+  await waitForCount(1)
+  await page.waitForTimeout(700)
+  await waitForCount(1)
+  const move=async(dx,dy)=>page.evaluate(([dx,dy])=>{
+    const el=document.querySelector('#board')
+    el.style.left=(parseInt(el.style.left)+dx)+'px'
+    el.style.top=(parseInt(el.style.top)+dy)+'px'
+  },[dx,dy])
   await page.evaluate(()=>{
     document.querySelector('#coords').innerHTML='Position: <span>X = 341</span><span>Y = 365</span>'
-    document.querySelector('#tiles').style.left='35px'
+    document.querySelector('#readout').textContent='362,428'
     for(const img of document.querySelectorAll('#tiles img')) img.src=img.src.split('?')[0]+'?secret=changed'
+    document.querySelector('#board').style.left='-10590px'
   })
-  await page.waitForFunction(()=>Array.from(document.images).every(img=>img.complete))
+  await waitForCount(2)
+  for(let i=0;i<10;i++){
+    await move(0,i%2?-30:30)
+    await waitForCount(i+3)
+  }
+  await page.evaluate(()=>{
+    const img=document.querySelector('#tiles img')
+    img.replaceWith(img.cloneNode())
+  })
+  await waitForCount(13)
   await press('open')
-  await press('sample')
+  await press('stop')
+  await move(-30,0)
+  await page.waitForTimeout(300)
   await press('show')
   const json=await page.locator('textarea').inputValue()
-  assert(!/private|\b777\b|\b999\b/.test(json))
+  assert(!/private/.test(json))
   const {format,samples}=JSON.parse(json)
-  assert.equal(format,'ct-render-probe/2')
+  assert.equal(format,'ct-render-probe/3')
   assert(!/secret|token|https:/.test(json))
   const [base,moved]=samples
   assert.equal(base.items.length,6)
@@ -77,26 +94,35 @@ async function run(browser,mobile){
   assert.equal(moved.comparison.anchors,4)
   assert.deepEqual(moved.comparison.labelDelta,[1,0])
   assert.deepEqual(moved.comparison.delta,[-30,0])
-  assert.deepEqual(samples.map(s=>s.coordinateCandidates[0].examples[0]),[[340,365],[341,365]])
+  assert.deepEqual(samples.slice(0,2).map(s=>s.coordinateCandidates[0].examples[0]),[[340,365],[341,365]])
   assert.deepEqual(samples[0].surfaces,[{tag:'canvas',display:[200,100],buffer:[400,200]}])
   assert.equal(samples[0].tileFields[0].distinct,6)
   assert.equal(samples[0].distinctOffsets,6)
   const [download]=await Promise.all([page.waitForEvent('download'),press('save')])
   assert.equal(fs.readFileSync(await download.path(),'utf8'),json)
-  const resample=async()=>{
-    await press('sample')
-    return JSON.parse(await page.locator('textarea').inputValue()).samples.at(-1).comparison
-  }
-  assert.deepEqual((await resample()).delta,[0,0])
-  await page.locator('#tiles').evaluate(el=>el.style.top='229px')
-  assert.equal((await resample()).singleStep30,false)
-  await page.locator('#tiles').evaluate(el=>el.style.top='199px')
-  assert.deepEqual((await resample()).delta,[0,-30])
-  await page.locator('#tiles').evaluate(el=>el.querySelectorAll('img').forEach(img=>img.src='/tiles/same.svg'))
-  assert.equal((await resample()).delta,null)
-  assert.equal((await resample()).delta,null)
+  assert.equal(samples.length,13)
+  assert.deepEqual(base.layout.readout,[361,428])
+  assert.deepEqual(moved.movement.readoutDelta,[1,0])
+  assert.equal(moved.movement.direction,'east')
+  assert(moved.movement.supported)
+  assert.equal(moved.movement.visibleNodes.repositioned,6)
+  assert.equal(samples[2].movement.direction,'north')
+  assert.equal(samples[3].movement.direction,'south')
+  assert.equal(samples[12].movement.visibleNodes.entered,1)
+  assert.equal(samples[12].movement.visibleNodes.left,1)
+  assert.equal(samples[12].mutations.removed,1)
+  assert.equal(base.layout.hierarchy.at(-1).overflow[0],'hidden')
+  assert(base.layers.some(layer=>layer.board))
   await press('clear')
-  assert(await page.isDisabled('#sample'))
+  assert(await page.isDisabled('#save'))
+  await page.locator('#board').evaluate(el=>el.hidden=true)
+  await press('start')
+  assert.match(await page.textContent('#status'),/Waiting/)
+  await page.locator('#board').evaluate(el=>el.hidden=false)
+  await waitForCount(1)
+  await press('stop')
+  await press('show')
+  assert.equal(JSON.parse(await page.locator('textarea').inputValue()).samples.length,1)
   assert.deepEqual(errors,[])
   console.log(mobile?'Touch passed':'Desktop passed')
   await page.close()

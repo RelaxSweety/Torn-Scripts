@@ -70,21 +70,25 @@ node tests/browser.cjs
 
 - The [official wiki](https://wiki.torn.com/wiki/Christmas_Town) and [Torn terms](https://www.torn.com/rules.php#tab=terms_of_use&part=how_you_may_use_material_on_our_site) did not establish a reusable tile library. Obtain authorized full-resolution assets and references before comparing colors, shapes, texture, placement, alignment, proportions and transitions. No original visual fidelity is claimed.
 
-## Rendering Probe v2
+## Rendering Probe v3
 
 [Install the optional rendering probe](https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js) in a userscript manager, or import its source into Torn PDA. Check current Torn rules before use. The probe activates on Torn URLs containing christmasTown, christmas_town or christmas-town. Reload on the game page if needed.
 
-1. Open the Labyrinth and wait for it to settle. Tap **Map probe → Select area**. Drag around the visible map and its coordinate label, excluding chat and unrelated panels. Release to record the first sample.
-2. Minimize, move manually one cell east if possible, wait for drawing to finish, then reopen and choose **Sample again**. Repeat north if possible. Keep the browser viewport and page scroll fixed. Record actual movement directions separately.
-3. Choose **Save JSON** or use **View JSON** and copy the text. Review the numeric examples before sharing. Only the latest ten samples are kept in memory. Reset or reload clears them.
+1. Open the Labyrinth, keep the map visible and tap **Map probe → Start recording**. A successful start minimizes the panel. If the probe is waiting, leave the maze visible while it retries detection.
+2. Explore manually. The recording button shows the sample count. Reopen the panel to check the latest reading or stop. Keep the coordinate bar visible if possible. Repeated identical views are skipped. Animation, loading and DOM changes can produce multiple samples for one step.
+3. Tap **Stop recording**, then **Save JSON** or **View JSON** to copy the report. Review it before sharing. Save before resetting, navigating away or reloading. Recording stays in memory and stops at approximately 24 MB of sample data to protect mobile devices. Save and reset to start another part.
 
-### Reading a v2 report
+### Reading a v3 report
 
-- Each selection starts a fresh series. **Sample again** compares consecutive samples in the same series. A stationary control sample before moving helps identify animation. Screen coordinates use CSS pixels from the selection’s top left, positive right and down. An eastward step may shift the scenery left.
+- The recorder searches for a visible board matching the observed 30,030 × 30,000 CSS pixel dimensions or a proportional equivalent and a clipping ancestor. It waits if detection fails. Only the viewport is sampled for image details. Larger board dimensions alone cannot establish whether unseen terrain is loaded.
+- `layout` describes the board offset, ancestor sizes, scrolling and clipping. `readout` is a numeric candidate from the strip immediately above the map. `layers` lists possible overlays, gradients and masks. Their functions are unverified. No player, terrain or walkability classifications are published.
+- `movement.direction` estimates a single north-up camera step from the inverse board displacement. A downward board shift suggests north. An independent one-to-one comparison of repeated images scores stationary and four neighboring shifts. `supported` means at least three matches and a unique best score agreeing with the board. Numerical Y direction still needs calibration. Screen positions use the viewport origin, right and down positive.
+- `mutations` counts DOM child additions and removals in the viewport subtree. `movement.visibleNodes` tracks retained, repositioned and reassigned image elements by session ID. Entering or leaving view alone does not prove DOM creation or removal.
+- The recorder checks for changes approximately every 90 ms, with periodic refreshes and a final scan on stop. Fast steps can merge. Hidden tabs, map replacement or a resized viewport can start a new series, so avoid comparing across series. Multi-cell jumps are not expanded into guessed steps.
 - `items` records image positions, displayed and natural sizes, transforms, opacity, object fitting, DOM order, computed z-index and hit-test rank. `parent` indexes `containers` up to four levels deep. Hit tests can miss elements that ignore pointer events. Stacking contexts and transparency can affect visible order.
 - `occurrences` counts image IDs. IDs are deterministic fingerprints of HTTP(S) origins and paths. Query strings and fragments are ignored, so query-only variants merge. Other schemes have null IDs. Treat IDs as pseudonyms. No raw URLs or page text are exported.
 - `grid` reports common gaps and alignment within half a pixel of the most frequent offset modulo 30. The pitch is a hypothesis. Multiple-cell objects can overlap.
 - `comparison.delta` requires at least three matching votes and a strict majority among loaded, uniquely matched image appearances. Repeated identical appearances are excluded from voting. `singleStep30` tests a horizontal or vertical 30 px displacement at 0.01 px precision. Null indicates insufficient agreement. `changes` records appearance counts and `labelDelta` compares single numeric label candidates. Neither establishes player movement or verified world coordinates.
-- Select only visible game content. The probe checks clipping and common opaque covers, but complex masks and overlays can affect results. Scans stop at 15,000 elements or 500 image records. It cannot distinguish WebGL from 2D or inspect frames. It never requests a rendering context, captures pixels, reads network traffic, sends reports or edits the published map.
+- The probe checks clipping and common opaque covers, but complex masks and overlays can affect results. Scans stop at 15,000 elements or 500 image records. It cannot distinguish WebGL from 2D or inspect frames. It never requests a rendering context, captures pixels, reads network traffic, sends reports or edits the published map.
 
 Run `node tests/probe.cjs` with Playwright and Chromium to test synthetic desktop and touch views.
