@@ -1,14 +1,18 @@
 // ==UserScript==
 // @name         Christmas Town — Map rendering probe
 // @namespace    https://github.com/RelaxSweety/Torn-Scripts
-// @version      4.1.0
+// @version      4.2.0
 // @updateURL    https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
 // @downloadURL  https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
-// @description  Automatic Mapper v4.1 for the Labyrinth. Compare local observations with GitHub and export diagnostics.
+// @description  Automatic Mapper v4.2 for the Labyrinth. Compare local observations with GitHub and export diagnostics.
 // @match        https://www.torn.com/*
 // @match        https://torn.com/*
 // @run-at       document-idle
-// @grant        none
+// @grant        GM_xmlhttpRequest
+// @grant        GM.xmlHttpRequest
+// @connect      api.github.com
+// @connect      raw.githubusercontent.com
+// @connect      christmas-town-map.tuserver.workers.dev
 // @noframes
 // ==/UserScript==
 
@@ -35,11 +39,14 @@
       details{margin:8px 0;font-size:13px} summary,a{color:#82efcb;cursor:pointer}
       pre{font:15px/1.15 monospace;letter-spacing:4px;text-align:center;overflow:auto}
       #open{max-width:85vw;font-size:12px}
+      select,input[type=file]{max-width:100%;min-height:40px;color:inherit;background:#142334;border:1px solid #49627a;border-radius:6px;font:inherit}
+      #overview{display:block;width:100%;height:240px;background:#091522;border-radius:8px;margin:8px 0;cursor:crosshair}
+      #highlights{pointer-events:none}
       [hidden]{display:none!important}
     </style>
-    <button id="open">Mapper</button>
+    <div id="highlights"></div><button id="open">Mapper</button>
     <section hidden>
-      <b>Labyrinth · Automatic Mapper v4.1</b>
+      <b>Labyrinth · Automatic Mapper v4.2</b>
       <p id="status" role="status">Only start inside the Labyrinth. Observations stay on this device.</p>
       <button id="start">Start recording</button><button id="stop" disabled>Stop recording</button>
       <button id="hide">Minimize</button>
@@ -50,7 +57,26 @@
         <p>Local marks are observed positions or object anchors. Terrain is unverified.</p>
         <a href="https://christmas-town-map.tuserver.workers.dev/" target="_blank" rel="noopener noreferrer">Open published map</a>
       </details>
+      <details id="atlas"><summary>Exploration overview · North ↑</summary>
+        <select id="extent" aria-label="Map area"><option value="local">Local observations</option><option value="all">Include published map</option><option value="near">Last viewport</option></select>
+        <svg id="overview" aria-label="Exploration coverage" role="img"></svg>
+        <small id="legend"><span style="color:#65e4ca">✓ Visited</span> · <span style="color:#9caaba">− Published</span> · <span style="color:#83b9ff">○ Object</span> · <span style="color:#d8afff">◇ Verified</span> · <span style="color:#fdc979">+ Explore</span> · <span style="color:#ff8088">! Review</span></small>
+        <p id="progress"></p><p id="cell">Tap the overview to inspect a coordinate.</p>
+      </details>
+      <details id="catalogue"><summary>Asset catalogue</summary>
+        <select id="asset" aria-label="Observed asset"></select>
+        <p id="assetInfo"></p>
+        <button id="locate">Highlight on game map</button>
+        <select id="kind" aria-label="Classify selected asset"></select>
+        <p>Labels apply to every matching ID locally. Temporary items stay in the archive and do not count toward coverage.</p>
+      </details>
+      <details id="connection"><summary>Connection diagnostics</summary><p id="network"></p></details>
       <button id="refresh">Check GitHub</button>
+      <details><summary>Import observations</summary>
+        <p>Merge a v4 map export. Existing labels take priority. Stop recording first.</p>
+        <input id="file" type="file" accept=".json,application/json" aria-label="Import observations">
+        <p id="importStatus" role="status"></p>
+      </details>
       <button id="viewMap">View map JSON</button><button id="exportMap">Export map</button>
       <details><summary>Local storage</summary>
         <p>This browser stores Labyrinth observations on the Torn site. Export before clearing.</p>
@@ -73,10 +99,11 @@
     if (!nodes.has(el)) nodes.set(el,++sequence)
     return nodes.get(el)
   }
-  const report=()=>'{"format":"ct-render-probe/3","units":"CSS px from viewport top left, right/down positive","adaptive":'+JSON.stringify({...metrics,recovered:session?.recovered,unresolvedGaps:session?.gaps})+',"samples":[\n'+samples.join(',\n')+'\n]}'
+  const report=()=>'{"format":"ct-render-probe/3","units":"CSS px from viewport top left, right/down positive","network":'+JSON.stringify(sync)+',"adaptive":'+JSON.stringify({...metrics,recovered:session?.recovered,unresolvedGaps:session?.gaps})+',"samples":[\n'+samples.join(',\n')+'\n]}'
   const hide = minimized => {
     panel.hidden = minimized
     $('open').hidden = !minimized
+    if (!minimized) { clearHighlight(); updatePanel() }
   }
   $('open').onclick = () => hide(false)
   $('hide').onclick = () => hide(true)
@@ -422,68 +449,217 @@
   const objectKey=o=>[o.x,o.y,o.id,o.w,o.h,o.transform].join('|')
   const known=()=>new Set([...positions,...anchors])
 
+  const labelsById=new Map()
+  const kinds=['Unclassified','Corridor','Wall','Obstacle','Floor','Decoration','Possible exit','Temporary','Player','Footprint']
+  const temporary=id=>['Temporary','Player','Footprint'].includes(labelsById.get(id))
+  const validId=id=>typeof id==='string' && /^img-[0-9a-f]{16}$/.test(id)
+  const validCoord=n=>Number.isInteger(n) && Math.abs(n)<=100000
+  function rebuildAnchors() {
+    anchors.clear()
+    for (const o of objects.values()) if (!temporary(o.id)) anchors.add(keyOf([o.x,o.y]))
+  }
+  function cleanObject(o) {
+    if (!validCoord(o.x) || !validCoord(o.y) || !validId(o.id) ||
+        ![o.w,o.h].every(n=>Number.isInteger(n) && n>=1 && n<=1000) ||
+        typeof o.transform!=='string' || o.transform.length>512 ||
+        !/^[\w ,.%()+-]+$/.test(o.transform)) throw Error()
+    const {x,y,id,w,h,transform}=o
+    const result={x,y,id,w,h,transform}
+    if (Array.isArray(o.natural) && o.natural.length===2 && o.natural.every(n=>validCoord(n) && n>0))
+      result.natural=o.natural
+    if (o.layer && Number.isSafeInteger(o.layer.order) && [o.layer.z,o.layer.parentZ].every(
+      v=>typeof v==='string' && /^(auto|-?\d+)$/.test(v)))
+      result.layer={order:o.layer.order,z:o.layer.z,parentZ:o.layer.parentZ}
+    return result
+  }
+  function parseObservations(data,stored=false) {
+    if (!stored && (data.format!=='ct-labyrinth-observations/4' || data.grid?.east!=='+x' ||
+        data.grid?.north!=='+y' || data.grid?.anchor!=='top left')) throw Error()
+    if (!Array.isArray(data.positions) || !Array.isArray(data.objects) ||
+        (data.temporaryObjects!==undefined && !Array.isArray(data.temporaryObjects))) throw Error()
+    const points=data.positions.map(pair=>{
+      if (stored) pair=parseKey(pair)
+      if (!Array.isArray(pair) || pair.length!==2 || !pair.every(validCoord)) throw Error()
+      return keyOf(pair)
+    })
+    const items=data.objects.concat(data.temporaryObjects||[]).map(cleanObject)
+    const tags=Object.entries(data.classifications||{})
+    if (tags.some(([id,label])=>!validId(id) || !kinds.includes(label))) throw Error()
+    return {points,items,tags}
+  }
+  function mergeObservations({points,items,tags}) {
+    for (const key of points) positions.add(key)
+    for (const o of items) if (!objects.has(objectKey(o))) objects.set(objectKey(o),o)
+    for (const [id,label] of tags) if (!labelsById.has(id)) labelsById.set(id,label)
+    rebuildAnchors()
+  }
   function mergeLocal() {
     const raw=localStorage.getItem(storageKey)
     if (!raw) return
     const saved=JSON.parse(raw)
-    if (saved.version!==4) throw Error('Unknown local map')
-    for (const key of saved.positions) if (/^-?\d+,-?\d+$/.test(key)) positions.add(key)
-    for (const o of saved.objects) {
-      if (!Number.isInteger(o.x) || !Number.isInteger(o.y) || !/^img-[0-9a-f]{16}$/.test(o.id)) continue
-      objects.set(objectKey(o),o)
-      anchors.add(keyOf([o.x,o.y]))
-    }
+    if (saved.version!==4) throw Error()
+    mergeObservations(parseObservations(saved,true))
   }
   function persist() {
     try {
       mergeLocal()
-      localStorage.setItem(storageKey,JSON.stringify({version:4,positions:[...positions],objects:[...objects.values()]}))
+      localStorage.setItem(storageKey,JSON.stringify({version:4,positions:[...positions],
+        objects:[...objects.values()],classifications:Object.fromEntries(labelsById)}))
       storageWarning=''
     } catch { storageWarning='Storage unavailable · export before leaving' }
   }
   try { mergeLocal() } catch { storageWarning='Storage unavailable · memory only' }
+  $('file').onchange=async()=>{
+    const file=$('file').files[0]
+    $('file').value=''
+    if (!file || recording) return
+    try {
+      if (file.size>16*1024*1024) throw Error()
+      const parsed=parseObservations(JSON.parse(await file.text()))
+      if (recording) return
+      const a=positions.size,b=objects.size
+      mergeObservations(parsed)
+      baseline=known()
+      persist()
+      $('importStatus').textContent='Added '+(positions.size-a)+' positions and '+(objects.size-b)+' objects. '+storageWarning
+      updatePanel()
+    } catch { $('importStatus').textContent='Import rejected. Choose a valid v4 map export up to 16 MB.' }
+  }
 
-  // These public reads never include game cookies, URLs or observations.
+  const cacheKey=storageKey+'.published'
+  const workerURL='https://christmas-town-map.tuserver.workers.dev/map.json'
+  const shaOK=value=>typeof value==='string' && /^[0-9a-f]{40}$/.test(value)
+  let sync={state:'unchecked',attempts:[],lastGood:null}
+
+  function indexMap(map) {
+    if (map?.version!==1 || !Array.isArray(map.tiles) || !map.tiles.length ||
+        map.grid?.north!=='+y' || map.grid?.east!=='+x') throw Error()
+    const index=new Map()
+    for (const row of map.tiles) {
+      const [x,y,type,,,walk,,status]=row
+      const key=keyOf([x,y])
+      if (!Array.isArray(row) || row.length!==8 || index.has(key) ||
+          !Number.isSafeInteger(x) || !Number.isSafeInteger(y) ||
+          !['verified','uncertain','preliminary','conflict'].includes(status) ||
+          !['wall','corridor','obstacle','unknown','possibleExit'].includes(type) ||
+          ![true,false,null].includes(walk)) throw Error()
+      index.set(key,{status,type,walk})
+    }
+    return index
+  }
+
+  function unavailable() {
+    revision=null
+    sync.state=published?'stale':'offline'
+    sourceStatus=published?'STALE · '+sync.lastGood.sha.slice(0,8)+' · '+new Date(sync.lastGood.at).toLocaleString():
+      'GitHub unconfirmed · local only'
+  }
+  try {
+    const saved=JSON.parse(localStorage.getItem(cacheKey))
+    if (shaOK(saved?.sha) && Number.isFinite(saved.at)) {
+      published=indexMap(saved.map)
+      sync.lastGood={sha:saved.sha,at:saved.at}
+      unavailable()
+    }
+  } catch { /* Ignore an invalid or inaccessible cache. */ }
+
+  // Only fixed public endpoints and validated commit IDs enter these requests.
+  function transports() {
+    const list=[]
+    if (typeof PDA_httpGet==='function') list.push(['PDA',url=>PDA_httpGet(url,{})])
+    const gm=typeof GM_xmlhttpRequest==='function'?GM_xmlhttpRequest:
+      typeof GM!=='undefined' && typeof GM.xmlHttpRequest==='function'?GM.xmlHttpRequest.bind(GM):null
+    if (gm) list.push(['GM',(url,signal)=>new Promise((resolve,reject)=>{
+      const request=gm({url,method:'GET',anonymous:true,redirect:'error',timeout:6000,
+        onload:resolve,onerror:reject,ontimeout:reject,onabort:reject})
+      request?.then?.(resolve,reject)
+      signal.addEventListener('abort',()=>request?.abort?.(),{once:true})
+    })])
+    list.push(['browser',async(url,signal)=>{
+      const response=await fetch(url,{signal,credentials:'omit',cache:'no-store',
+        redirect:'error',referrerPolicy:'no-referrer'})
+      return {status:response.status,responseText:await response.text()}
+    }])
+    return list
+  }
+
+  async function readPublic(stage,url,validate) {
+    for (const [transport,get] of transports()) {
+      const start=performance.now(), controller=new AbortController()
+      const attempt={stage,transport,result:'network or permission'}
+      let timer
+      try {
+        const deadline=new Promise((_,reject)=>{
+          timer=setTimeout(()=>{attempt.result='timeout'; reject(); controller.abort()},6500)
+        })
+        const response=await Promise.race([get(url,controller.signal),deadline])
+        const status=Number(response?.status)
+        if (!Number.isInteger(status) || status<100 || status>599) continue
+        attempt.status=status
+        if (status!==200) {
+          attempt.result='HTTP '+status
+          if (status===429 || status>=500) break
+          continue
+        }
+        attempt.result='invalid response'
+        const result=validate(JSON.parse(response.responseText))
+        attempt.result='ok'
+        return result
+      } catch { /* Never log response bodies, headers, URLs or exception text. */ }
+      finally {
+        clearTimeout(timer)
+        attempt.ms=Math.round(performance.now()-start)
+        sync.attempts.push(attempt)
+      }
+    }
+    throw Error('No validated response')
+  }
+
+  function showNetwork() {
+    $('network').textContent=sync.attempts.map(a=>a.stage+' · '+a.transport+' · '+a.result+' · '+a.ms+' ms').join('\n') ||
+      'No requests this session'
+    if (sync.cacheFailed) $('network').textContent+='\nCache write failed · memory only'
+  }
   async function refreshPublished() {
     if ($('refresh').disabled) return
     $('refresh').disabled=true
-    sourceStatus='Checking GitHub…'
+    sync={state:'checking',attempts:[],lastGood:sync.lastGood}
+    revision=null
+    sourceStatus=published?'Checking GitHub · cached coverage':'Checking GitHub…'
+    showNetwork()
     updatePanel()
-    const controller=new AbortController()
-    const timeout=setTimeout(()=>controller.abort(),12000)
-    async function read(url) {
-      const response=await fetch(url,{signal:controller.signal,credentials:'omit',cache:'no-store',
-        redirect:'error',referrerPolicy:'no-referrer'})
-      if (!response.ok) throw Error('Unavailable')
-      return response.json()
-    }
+    let expected
     try {
-      const [head]=await read('https://api.github.com/repos/'+repo+'/commits?sha=main&path='+
-        encodeURIComponent(path)+'&per_page=1&check='+Date.now())
-      if (!/^[a-f0-9]{40}$/.test(head.sha)) throw Error('Invalid revision')
-      const map=await read('https://raw.githubusercontent.com/'+repo+'/'+head.sha+'/'+path)
-      if (map.version!==1 || !Array.isArray(map.tiles) || !map.tiles.length ||
-          map.grid?.north!=='+y' || map.grid?.east!=='+x') throw Error('Invalid grid')
-      const index=new Map()
-      for (const row of map.tiles) {
-        const [x,y,type,,,walk,,status]=row
-        const key=keyOf([x,y])
-        if (index.has(key) || !Number.isSafeInteger(x) || !Number.isSafeInteger(y) ||
-            !['verified','uncertain','preliminary','conflict'].includes(status) ||
-            !['wall','corridor','obstacle','unknown','possibleExit'].includes(type) ||
-            ![true,false,null].includes(walk)) throw Error('Invalid cell')
-        index.set(key,{status,type,walk})
+      let result, source='GitHub'
+      try {
+        expected=await readPublic('revision','https://api.github.com/repos/'+repo+'/commits?sha=main&path='+
+          encodeURIComponent(path)+'&per_page=1&check='+Date.now(),rows=>{
+          if (!shaOK(rows?.[0]?.sha)) throw Error()
+          return rows[0].sha
+        })
+        result=await readPublic('map','https://raw.githubusercontent.com/'+repo+'/'+expected+'/'+path,
+          map=>({sha:expected,map,index:indexMap(map)}))
+      } catch {
+        source='Worker'
+        result=await readPublic('worker',workerURL+'?check='+Date.now(),data=>{
+          if (!shaOK(data.sha) || (expected && data.sha!==expected)) throw Error()
+          return {sha:data.sha,map:data.map,index:indexMap(data.map)}
+        })
       }
-      published=index
-      revision=head.sha
-      sourceStatus='GitHub · '+revision.slice(0,8)
+      published=result.index
+      revision=result.sha
+      sync.state='current'
+      sync.source=source
+      sync.lastGood={sha:revision,at:Date.now()}
+      sourceStatus=source+' · '+revision.slice(0,8)
+      try { localStorage.setItem(cacheKey,JSON.stringify({...sync.lastGood,map:result.map})) }
+      catch { sync.cacheFailed=true }
     } catch {
-      published=null
-      revision=null
-      sourceStatus='GitHub unconfirmed · local only'
+      unavailable()
+      sourceStatus+=' · '+sync.attempts.map(a=>a.result).find(r=>r!=='ok')
     } finally {
-      clearTimeout(timeout)
       $('refresh').disabled=false
+      showNetwork()
       updatePanel()
     }
   }
@@ -512,7 +688,9 @@
       const [w,h]=span.map(Math.round)
       const x=Math.round(rel[0]), y=500-Math.round(rel[1])
       if (item.xy.some((n,i)=>n<-.5 || n+item.display[i]>selection[i]+.5)) continue
-      sightings.push({x,y,id:item.id,w,h,transform:[item.transform,item.rotate,item.scale].join(' ')})
+      sightings.push({x,y,id:item.id,w,h,natural:item.natural,
+        layer:{order:item.order,z:item.z,parentZ:data.containers[item.parent]?.z||'auto'},
+        transform:[item.transform,item.rotate,item.scale].join(' ')})
     }
     return {center,cols,rows,sightings}
   }
@@ -538,9 +716,12 @@
     session.accepted++
     for (const o of sightings) {
       const key=objectKey(o)
-      if (objects.has(key)) continue
+      if (objects.has(key)) {
+        if (!objects.get(key).natural) { objects.set(key,o); scheduleWrite() }
+        continue
+      }
       objects.set(key,o)
-      anchors.add(keyOf([o.x,o.y]))
+      if (!temporary(o.id)) anchors.add(keyOf([o.x,o.y]))
       session.newObjects++
     }
     data.mapping={state:'aligned',center,observations:sightings.length}
@@ -575,7 +756,162 @@
     return {label,stats,lines}
   }
 
+  // Draw a coverage diagram only. Empty space carries no terrain inference.
+  let atlasBounds=null
+  const svgNS='http://www.w3.org/2000/svg'
+  function drawOverview() {
+    if (!$('atlas').open) return
+    const svg=$('overview'), extent=$('extent').value
+    const local=known(), keys=new Set(local)
+    if (extent==='all' && published) for (const k of published.keys()) keys.add(k)
+    let left=Infinity,right=-Infinity,top=-Infinity,bottom=Infinity
+    for (const k of keys) {
+      const [x,y]=parseKey(k)
+      left=Math.min(x,left);right=Math.max(x,right);bottom=Math.min(y,bottom);top=Math.max(y,top)
+    }
+    if (extent==='near' && current) {
+      left=current.center[0]-Math.floor(current.cols/2)
+      top=current.center[1]+Math.floor(current.rows/2)
+      right=left+current.cols-1
+      bottom=top-current.rows+1
+      if (published) for (const k of published.keys()) keys.add(k)
+    }
+    svg.replaceChildren()
+    atlasBounds=null
+    if (!Number.isFinite(left)) {
+      $('progress').textContent='Record or import observations to begin.'
+      return
+    }
+    const explore=new Set()
+    for (const key of positions) {
+      const [x,y]=parseKey(key)
+      for (const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+        const k=keyOf([x+dx,y+dy])
+        if (!local.has(k) && !published?.has(k)) explore.add(k)
+      }
+    }
+    const paths=Array(6).fill('')
+    const marks=['m-.17 0h.34','m-.27 0a.27 .27 0 1 0 .54 0a.27 .27 0 1 0 -.54 0',
+      'm0 -.42l.42 .42-.42 .42-.42-.42z','m-.32 0h.64m-.32-.32v.64',
+      'm-.31 0l.2 .22.42-.5','m0-.34v.4m0 .22v.04']
+    const inside=(x,y)=>x>=left-1 && x<=right+1 && y>=bottom-1 && y<=top+1
+    for (const key of new Set([...keys,...explore])) {
+      const [x,y]=parseKey(key)
+      if (!inside(x,y)) continue
+      const cell=published?.get(key)
+      const review=cell?.status==='conflict' || (cell?.walk===false && positions.has(key))
+      const i=review?5:positions.has(key)?4:explore.has(key)?3:cell?.status==='verified'?2:anchors.has(key)?1:0
+      paths[i]+='M'+x+' '+(-y)+marks[i]
+    }
+    atlasBounds=[left-1.5,-top-1.5,right-left+3,top-bottom+3]
+    svg.setAttribute('viewBox',atlasBounds.join(' '))
+    paths.forEach((d,i)=>{
+      if (!d) return
+      const path=document.createElementNS(svgNS,'path')
+      path.setAttribute('d',d)
+      path.setAttribute('stroke',['#9caaba','#83b9ff','#d8afff','#fdc979','#65e4ca','#ff8088'][i])
+      path.setAttribute('stroke-width','.17')
+      path.setAttribute('stroke-linecap','round')
+      path.setAttribute('fill','none')
+      svg.append(path)
+    })
+    const verified=published?[...local].filter(k=>published.get(k)?.status==='verified').length:'?'
+    $('progress').textContent=positions.size+' visited · '+anchors.size+' object anchors · '+local.size+
+      ' unique local cells · '+verified+' verified locally covered cells\n'+explore.size+
+      ' adjacent cells to investigate. Traversability unknown.'
+  }
+  $('atlas').ontoggle=$('extent').onchange=drawOverview
+  $('overview').onclick=e=>{
+    const matrix=$('overview').getScreenCTM()
+    if (!atlasBounds || !matrix) return
+    const point=new DOMPoint(e.clientX,e.clientY).matrixTransform(matrix.inverse())
+    const key=keyOf([Math.round(point.x),Math.round(-point.y)])
+    const cell=published?.get(key)
+    const items=[...objects.values()].filter(o=>keyOf([o.x,o.y])===key && !temporary(o.id))
+    $('cell').textContent=[key,positions.has(key)?'Visited':'',cell?cell.type+' · '+cell.status:'',
+      ...items.map(o=>(labelsById.get(o.id)||kinds[0])+' '+o.id.slice(-6)+' '+o.w+'×'+o.h)
+    ].filter(Boolean).join(' · ')+(cell || items.length || positions.has(key)?'':' · No record')
+  }
+
+  // Highlight the actual visible element in place. Do not clone assets or save paths.
+  let outlineTimer
+  function clearHighlight() {
+    clearTimeout(outlineTimer)
+    $('highlights').replaceChildren()
+  }
+  function highlight() {
+    clearHighlight()
+    const found=locate()
+    if (!found) { $('assetInfo').textContent='Map unavailable. Open the Labyrinth first.';return }
+    const box=found.view.getBoundingClientRect()
+    for (const img of found.board.querySelectorAll('img')) {
+      const r=img.getBoundingClientRect()
+      if (!img.naturalWidth || !r.width || !r.height || r.left<box.left || r.right>box.right ||
+          r.top<box.top || r.bottom>box.bottom || !visibleBox(img,r,box) ||
+          img.checkVisibility && !img.checkVisibility({opacityProperty:true,visibilityProperty:true}) ||
+          assetId(img)!==$('asset').value) continue
+      const stack=document.elementsFromPoint(r.left+r.width/2,r.top+r.height/2)
+      const rank=stack.indexOf(img)
+      if ((rank<0?stack:stack.slice(0,rank)).some(el=>{
+        if (el===host || el.contains(img)) return false
+        const css=getComputedStyle(el)
+        return css.opacity==='1' && css.backgroundColor.startsWith('rgb(')
+      })) continue
+      const mark=document.createElement('div')
+      mark.style.cssText='position:fixed;outline:2px solid #ffcf65;left:'+r.left+'px;top:'+r.top+
+        'px;width:'+r.width+'px;height:'+r.height+'px;pointer-events:none'
+      $('highlights').append(mark)
+    }
+    if (!$('highlights').childElementCount) {
+      $('assetInfo').textContent='No fully visible match. Try again when the asset is in view.'
+      return
+    }
+    hide(true)
+    outlineTimer=setTimeout(clearHighlight,4500)
+  }
+  $('locate').onclick=highlight
+  window.addEventListener('scroll',clearHighlight,true)
+  window.addEventListener('resize',clearHighlight)
+  for (const kind of kinds) $('kind').add(new Option(kind,kind))
+  function describeAsset() {
+    const id=$('asset').value
+    const matches=[...objects.values()].filter(o=>o.id===id)
+    $('kind').disabled=$('locate').disabled=!matches.length
+    $('kind').value=labelsById.get(id)||kinds[0]
+    const example=matches.find(o=>o.natural)||matches[0]
+    $('assetInfo').textContent=example?[id,matches.length+' placements',
+      example.w+'×'+example.h+' cells',example.natural?example.natural.join('×')+' px':'',
+      example.layer?'CSS z '+example.layer.z+' / parent '+example.layer.parentZ:''].filter(Boolean).join(' · '):
+      'No local graphics yet.'
+  }
+  function catalogue() {
+    if (!$('catalogue').open) return
+    const id=$('asset').value
+    const entries=count([...objects.values()].map(o=>o.id))
+    const signature=JSON.stringify([entries,[...labelsById]])
+    if ($('asset').dataset.signature===signature) return
+    $('asset').dataset.signature=signature
+    $('asset').replaceChildren()
+    for (const [key,n] of entries) $('asset').add(new Option(key.slice(-8)+' · '+n+' · '+(labelsById.get(key)||kinds[0]),key))
+    if (entries.some(([key])=>key===id)) $('asset').value=id
+    describeAsset()
+  }
+  $('catalogue').ontoggle=catalogue
+  $('asset').onchange=describeAsset
+  $('kind').onchange=()=>{
+    const id=$('asset').value
+    if (!validId(id)) return
+    labelsById.set(id,$('kind').value)
+    rebuildAnchors()
+    baseline=known()
+    persist()
+    updatePanel()
+  }
+
+
   function updatePanel() {
+    $('file').disabled=recording
+    if (!panel.hidden) { drawOverview(); catalogue() }
     const c=coverage()
     const summary=c?(synced?'':'Last aligned · ')+keyOf(current.center)+' · '+c.label:'Waiting for aligned position'
     const stats=c?.stats
@@ -590,17 +926,19 @@
       sourceStatus,storageWarning
     ].filter(Boolean).join('\n')
     $('coverage').textContent=c?c.lines.join('\n'):'No synchronized position yet'
-    $('forget').disabled=recording || !positions.size
-    $('exportMap').disabled=$('viewMap').disabled=!positions.size
+    $('forget').disabled=recording || (!positions.size && !objects.size)
+    $('exportMap').disabled=$('viewMap').disabled=!positions.size && !objects.size
     $('open').textContent=recording?(view?'● '+(synced?keyOf(current.center)+' · '+c.label:'Syncing')+
-      (published?'':' · Local')+' · '+samples.length:'Waiting for map'):'Mapper'
+      (sync.state==='current'?'':published?' · STALE':' · Local')+' · '+samples.length:'Waiting for map'):'Mapper'
   }
 
   function localReport() {
-    return JSON.stringify({format:'ct-labyrinth-observations/4',grid:{east:'+x',north:'+y',anchor:'top left'},
+    const active=[...objects.values()].filter(o=>!temporary(o.id))
+    return JSON.stringify({format:'ct-labyrinth-observations/4',network:sync,
+      classifications:Object.fromEntries(labelsById),temporaryObjects:[...objects.values()].filter(o=>temporary(o.id)),grid:{east:'+x',north:'+y',anchor:'top left'},
       status:'unverified',publishedRevision:revision,latest:current,coverage:coverage()?.stats,
-      session,positions:[...positions].map(parseKey),objects:[...objects.values()],
-      assetCounts:count([...objects.values()].map(o=>o.id)),
+      session,positions:[...positions].map(parseKey),objects:active,
+      assetCounts:count(active.map(o=>o.id)),
       review:published?[...positions].filter(k=>published.get(k)?.walk===false).map(parseKey):null},null,2)
   }
   function download(filename,content) {
@@ -619,7 +957,9 @@
     if (recording || !confirm('Erase all local Labyrinth observations on this site? Recording diagnostics will remain.')) return
     try {
       localStorage.removeItem(storageKey)
+      labelsById.clear()
       objects.clear()
+      clearHighlight()
       positions.clear()
       anchors.clear()
       baseline.clear()
@@ -635,6 +975,7 @@
   $('viewMap').onclick=()=>displayReport(localReport())
   $('exportMap').onclick=()=>download('labyrinth-observations.json',localReport())
   baseline=known()
+  showNetwork()
   updatePanel()
 
   function renderStatus(message) {
@@ -762,6 +1103,7 @@
     const at=elapsed()
     const changed=priorOffset && keyOf(offset)!==keyOf(priorOffset)
     if (changed) {
+      clearHighlight()
       boost(450)
       if (!motion) motion={at,last:at,mode:mode(),afterInputMs:lastInput===null?null:at-lastInput}
       motion.last=at
@@ -989,7 +1331,7 @@
     current=previous=null
     synced=false
     session={accepted:0,held:0,recovered:0,newObjects:0,gaps:[]}
-    metrics={version:'4.1.0',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
+    metrics={version:'4.2.0',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
       crossings:[],passes:[],coordinateUpdates:[],graphicUpdates:[],scans:0}
     area.hidden=true
     recording=true
