@@ -69,3 +69,15 @@ node tests/browser.cjs
 ```
 
 - The [official wiki](https://wiki.torn.com/wiki/Christmas_Town) and [Torn terms](https://www.torn.com/rules.php#tab=terms_of_use&part=how_you_may_use_material_on_our_site) did not establish a reusable tile library. Obtain authorized full-resolution assets and references before comparing colors, shapes, texture, placement, alignment, proportions and transitions. No original visual fidelity is claimed.
+
+## Inspecting Christmas Town rendering
+
+[Install the optional rendering probe](https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js) in a userscript manager, or import its source into Torn PDA. Check current Torn rules before use. The probe activates on Torn URLs containing christmasTown, christmas_town or christmas-town. Reload on the game page if needed.
+
+1. Open the Labyrinth and wait for it to settle. Tap **Map probe → Select area**. Drag around the visible map and its coordinate label, excluding chat and unrelated panels. Release to record the first sample.
+2. Minimize, move manually one cell east if possible, wait for drawing to finish, then reopen and choose **Sample again**. Repeat north if possible. Keep the browser viewport and page scroll fixed. Record actual movement directions separately.
+3. Choose **Save JSON** or use **View JSON** and copy the text. Review the numeric examples before sharing. Only the latest ten samples are kept in memory. Reset or reload clears them.
+
+Repeated element sizes, CSS offsets and tile field counts suggest possible grid rendering. Coordinate examples may be local indices. Compare them against known movement before drawing conclusions. The probe inspects overlapping element boxes, so clipped or covered elements and other UI can skew the counts. A canvas reports display and buffer dimensions only. The probe cannot distinguish WebGL from 2D, inspect frame contents or detect pixel changes. It never requests a rendering context, captures pixels, reads network traffic, sends data or edits the published map.
+
+Run `node tests/probe.cjs` with Playwright and Chromium to test synthetic desktop and touch views.
