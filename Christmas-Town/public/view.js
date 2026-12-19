@@ -1,3 +1,4 @@
+import {published} from './source.js'
 import {validate} from './schema.js'
 const $=id=>document.getElementById(id)
 const canvas=document.querySelector('canvas'), ctx=canvas.getContext('2d')
@@ -179,16 +180,34 @@ async function backup() {
   } finally { clearTimeout(timer) }
 }
 
+async function live(signal) {
+  const primary=new AbortController()
+  const timer=setTimeout(()=>primary.abort(),5500)
+  let response
+  try {
+    response=await fetch('/map.json',{cache:'no-store',signal:primary.signal})
+    if(!response.ok) throw Error()
+    const result=await response.json()
+    validate(result.map)
+    return result
+  } catch (error) {
+    if(response?.status===429) throw error
+    // Independent anonymous quota when the Worker's GitHub check is unavailable.
+    return published(async url=>{
+      const r=await fetch(url,{cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal})
+      if(!r.ok || Number(r.headers.get('age'))>0 && url.startsWith('https://api.github.com/')) throw Error()
+      return r.json()
+    })
+  } finally { clearTimeout(timer) }
+}
+
 async function refresh() {
   $('refresh').disabled=true
   note.textContent='Checking for updates…'
   const controller=new AbortController()
   const timer=setTimeout(()=>controller.abort(),12000)
   try {
-    const response=await fetch('/map.json',{cache:'no-store',signal:controller.signal})
-    if(!response.ok) throw Error()
-    const {sha,base,updated,map}=await response.json()
-    validate(map)
+    const {sha,base,updated,map}=await live(controller.signal)
     const files=new Set()
     for(const [,,,id,,,layers] of map.tiles) {
       if(id!==null) files.add(map.assets[id])
@@ -225,7 +244,7 @@ async function refresh() {
         return
       }
     }
-    note.textContent='Couldn’t check for updates. Map may be outdated.'
+    note.textContent='May be outdated'
   } finally {
     clearTimeout(timer)
     $('refresh').disabled=false

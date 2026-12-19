@@ -9,13 +9,22 @@ async function run(browser,mobile){
   page.setDefaultTimeout(site?15000:4000)
   const errors=[]
   page.on('pageerror',e=>errors.push(e.message))
-  let version=1,count=0,png
+  let version=1,count=0,png,direct=0
   if(!site) await page.route('**/*',async route=>{
     const path=new URL(route.request().url()).pathname
+    if(path==='/repos/RelaxSweety/Torn-Scripts/commits'){
+      direct++
+      assert(!route.request().headers().authorization)
+      if(version!==4) return route.fulfill({status:503})
+      return route.fulfill({json:[{sha:'a'.repeat(40),commit:{committer:{date:'2026-01-03'}}}]})
+    }
+    if(path==='/RelaxSweety/Torn-Scripts/'+'a'.repeat(40)+'/Christmas-Town/data/map.json')
+      return route.fulfill({json:map})
     if(path==='/snapshot.json') return route.fulfill({json:map})
     if(path==='/map.json'){
       count++
-      if(version===3) return route.fulfill({status:503})
+      if(version===5) return route.fulfill({status:429})
+      if(version>=3) return route.fulfill({status:503})
       const copy=structuredClone(map)
       if(version===2) {
         copy.assets={test:'test.png'}
@@ -159,7 +168,7 @@ async function run(browser,mobile){
   const rendered=await hash()
   version=3
   await click('refresh')
-  assert((await page.textContent('output')).includes('outdated'))
+  await page.waitForFunction(()=>document.querySelector('output').textContent.includes('outdated'))
   assert(rendered===await hash())
   version=1
   await page.reload()
@@ -184,6 +193,19 @@ async function run(browser,mobile){
   await page.waitForFunction(()=>!document.querySelector('output').textContent)
   await settle()
   assert(zoomed===await hash())
+  version=4
+  await page.reload()
+  await page.waitForFunction(()=>!document.querySelector('#refresh').disabled)
+  await settle()
+  assert.equal(await page.textContent('output'),'')
+  assert(normal===await hash())
+  const checks=direct
+  assert(checks>0)
+  version=5
+  await click('refresh')
+  await page.waitForFunction(()=>document.querySelector('output').textContent.includes('outdated'))
+  assert.equal(direct,checks)
+  assert(await page.evaluate(()=>document.querySelector('output').getBoundingClientRect().top>=document.querySelector('canvas').getBoundingClientRect().bottom))
   assert.deepEqual(errors,[])
   console.log(mobile?'Touch':'Desktop','passed')
   await page.close()

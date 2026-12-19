@@ -32,7 +32,10 @@ b{color:#231b0c;background:#ffd177;font-size:11px;line-height:1}
 main{position:relative;flex:1;min-height:0;background:radial-gradient(ellipse,#122b35,#08141f 85%)}
 canvas{width:100%;height:100%;touch-action:none;cursor:grab;display:block}
 canvas:active{cursor:grabbing}
-output{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);border-radius:10px;background:#30291d;color:#ffda8a;padding:10px 14px;max-width:95%;width:max-content;pointer-events:none}
+output{color:#ffda8a;font-size:12px;text-align:right}
+output:not(:empty)+span{display:none}
+body.focus .info:has(output:not(:empty)){display:flex}
+@media(max-height:490px){.info:has(output:not(:empty)) #cell{display:none}}
 footer{padding:0 14px calc(10px + env(safe-area-inset-bottom));background:var(--panel);border-top:1px solid var(--border)}
 .info,nav{max-width:490px;margin:auto}
 .info{justify-content:space-between;min-height:32px;gap:8px}

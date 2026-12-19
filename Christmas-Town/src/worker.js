@@ -1,5 +1,5 @@
 import snapshot from '../data/map.json' with {type:'json'}
-import {validate} from '../public/schema.js'
+import {published} from '../public/source.js'
 
 const headers = {
   'Cache-Control':'no-store, no-cache, must-revalidate, max-age=0',
@@ -7,9 +7,8 @@ const headers = {
   'Cloudflare-CDN-Cache-Control':'no-store',
   'X-Content-Type-Options':'nosniff',
   'Referrer-Policy':'no-referrer',
-  'Content-Security-Policy':"default-src 'self'; img-src 'self' https://raw.githubusercontent.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+  'Content-Security-Policy':"default-src 'self'; connect-src 'self' https://api.github.com/repos/RelaxSweety/Torn-Scripts/ https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/; img-src 'self' https://raw.githubusercontent.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 }
-const repo='RelaxSweety/Torn-Scripts'
 let pending, last, retry=0
 
 async function upstream(url,token) {
@@ -28,15 +27,7 @@ async function upstream(url,token) {
 
 async function current(env) {
   if(Date.now()<retry) throw Error('Cooling down')
-  const [head]=await upstream('https://api.github.com/repos/'+repo+
-    '/commits?sha=main&path=Christmas-Town%2Fdata%2Fmap.json&per_page=1&check='+Date.now(),env.GITHUB_READ_TOKEN)
-  const sha=head.sha
-  if(!/^[a-f0-9]{40}$/.test(sha)) throw Error('Invalid revision')
-  if(last?.sha===sha) return last
-  const base='https://raw.githubusercontent.com/'+repo+'/'+sha+'/Christmas-Town/'
-  const updated=new Date(head.commit.committer.date).toISOString()
-  const map=validate(await upstream(base+'data/map.json'))
-  return last={sha,updated,base,map}
+  return last=await published(url=>upstream(url,url.startsWith('https://api.github.com/') ? env.GITHUB_READ_TOKEN : undefined),last)
 }
 
 export default {
