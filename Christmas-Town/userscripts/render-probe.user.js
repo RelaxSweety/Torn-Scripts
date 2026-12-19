@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Christmas Town — Map rendering probe
 // @namespace    https://github.com/RelaxSweety/Torn-Scripts
-// @version      5.3.1
+// @version      5.3.2
 // @updateURL    https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
 // @downloadURL  https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
-// @description  Automatic Mapper v5.3.1 for the Labyrinth. Optional signed D1 uploads, coverage and private diagnostic exports.
+// @description  Automatic Mapper v5.3.2 for the Labyrinth. Optional signed D1 uploads, coverage and private diagnostic exports.
 // @match        https://www.torn.com/*
 // @match        https://torn.com/*
 // @run-at       document-idle
@@ -67,7 +67,7 @@
     </style>
     <div id="highlights"></div><button id="open">Mapper</button>
     <section hidden>
-      <b>Labyrinth · Automatic Mapper v5.3.1</b>
+      <b>Labyrinth · Automatic Mapper v5.3.2</b>
       <p id="status" role="status">Start inside the Labyrinth or use Enter/Exit below to record from outside. Diagnostics stay local. Check Cloud sync for upload status.</p>
       <div id="recordControls"><button id="start">Start recording</button><button id="stop" disabled>Stop recording</button>
       <button id="hide">Minimize</button></div><p id="retention" hidden></p>
@@ -555,6 +555,8 @@
       for (let x=box.left+8;x<Math.min(innerWidth,box.right);x+=16) {
         if (x<0) continue
         let el=document.elementFromPoint(x,y)
+        // The expanded mapper panel can cover the position strip in Torn PDA.
+        if(el===host) el=document.elementsFromPoint(x,y).find(node=>node!==host)
         for (let depth=0;el && depth<3;el=el.parentElement,depth++) {
           if (el===host || el.closest('input,textarea,[role=log],[contenteditable],a[href*="profiles.php"]')) break
           const r=el.getBoundingClientRect()
@@ -655,6 +657,11 @@
   const coordinateOnly=new Set(), labelsById=new Map()
   // Reviewed terrain patterns. A match requires the original grid dimensions.
   const terrainPatterns={
+    "img-dd619ea436c7c6eb":[1,1,"Obstacle"],
+    "img-eea0a9154d0f7b0f":[1,2,"Wall"],
+    "img-a3e8521fa9f4399c":[2,1,"Wall"],
+    "img-4479d3bab141d7d9":[1,1,"Corridor"],
+    "img-b011b2a3af24c328":[1,1,"Corridor"],
     "img-112788dcfdd22082":[1,1,"Corridor"],
     "img-5d4f43d3307082fe":[1,2,"Wall"],
     "img-64b7ddecea641df2":[2,1,"Wall"],
@@ -2224,7 +2231,7 @@
   function combinedReport() {
     inferLibrary()
     // Append compact diagnostic samples directly to avoid inflating them into a second object graph.
-    const fields={format:'ct-labyrinth-bundle/1',version:'5.3.1',readiness:readiness(),evidence:evidenceReview()}
+    const fields={format:'ct-labyrinth-bundle/1',version:'5.3.2',readiness:readiness(),evidence:evidenceReview()}
     return JSON.stringify(fields).slice(0,-1)+',"map":'+localReport()+',"catalogue":'+assetReport()+
       ',"publication":'+publicationReport()+',"unresolved":'+unresolvedReport()+
       ',"diagnostics":'+(samples.length?report():'null')+'}'
@@ -2896,7 +2903,7 @@
     if (!samples.length) {
       started=performance.now()
       session={motion:newMotion(),revisited:[],accepted:0,held:0,recovered:0,newObjects:0,gaps:[]}
-      metrics={portals:[],intentChanges:[],noMotion:[],skippedScans:0,fastChecks:0,version:'5.3.1',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
+      metrics={portals:[],intentChanges:[],noMotion:[],skippedScans:0,fastChecks:0,version:'5.3.2',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
         crossings:[],passes:[],coordinateUpdates:[],graphicUpdates:[],scans:0}
     }
     area.value=''

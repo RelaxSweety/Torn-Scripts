@@ -38,3 +38,15 @@ test('passageways persist while recent highlights expire without uploads',()=>{
   derive(map,[arch],empty)
   assert.deepEqual(empty,{recent:[],passages:[]})
 })
+
+test('replay unclassified floor, wall and obstacle evidence near 366,371',()=>{
+  const map={tiles:[[366,370,'corridor',null,0,true,[],'verified']]}
+  const row=(x,y,fingerprint,width=1,height=1)=>({x,y,fingerprint,width,height,kind:'Unclassified'})
+  const rows=[row(366,371,'img-b011b2a3af24c328'),{...row(366,371,''),kind:'Step'},
+    row(365,372,'img-eea0a9154d0f7b0f',1,2),row(365,372,'img-dd619ea436c7c6eb'),
+    row(365,368,'img-a3e8521fa9f4399c',2),row(366,369,'img-b011b2a3af24c328'),
+    row(367,368,'img-4479d3bab141d7d9')]
+  const patch=derive(map,rows)
+  assert.equal(patch.find(t=>t[0]===366&&t[1]===371)[7],'verified')
+  assert.deepEqual(patch.map(t=>t[2]),['wall','wall','obstacle','wall','corridor','corridor','corridor'])
+})

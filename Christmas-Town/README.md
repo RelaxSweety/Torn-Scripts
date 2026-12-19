@@ -10,7 +10,7 @@ Standalone Cloudflare Worker for [RelaxSweety/Torn-Scripts](https://github.com/R
 
 **Layers → Recently discovered** highlights automatic D1 discoveries from the last 24 hours. Cyan marks new cells and orange marks newly verified paths. A cell in both groups counts as new until its first sighting leaves the window. Repeat visits do not restart the clock. The viewer checks for expired highlights even when no uploads arrive.
 
-## Automatic Mapper v5.3.1 · connect a device
+## Automatic Mapper v5.3.2 · connect a device
 
 [Install or update the userscript](https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js). Keep one enabled copy. Existing v4 browser observations, diagnostic recording and JSON exports remain available.
 
@@ -30,7 +30,7 @@ Every crossing has its own ID in the map export. Sync publishes coordinates only
 
 ### Torn PDA troubleshooting
 
-Update in place to v5.3.1 or later. The original v5.0.0 PDA call reversed headers and body. The fix preserves the device key and pending records on the same Torn hostname. Stop and save any unsaved diagnostics before reloading. Tap **Sync now** and wait for confirmation. If interrupted, report the stage or HTTP status shown. An absent coordinate bar prevents aligned visits even when uploads work. Scroll the game page until both the bar and maze are visible.
+Update in place to v5.3.2 or later. The original v5.0.0 PDA call reversed headers and body. The fix preserves the device key and pending records on the same Torn hostname. Stop and save any unsaved diagnostics before reloading. Tap **Sync now** and wait for confirmation. If interrupted, report the stage or HTTP status shown. An absent coordinate bar prevents aligned visits even when uploads work. Scroll the game page until both the bar and maze are visible.
 
 ### Automatic D1 publication
 
@@ -52,7 +52,7 @@ The initial schema is in src/schema.sql. The maintenance utility targets this on
 
 After updating, use **Include existing local map** once to submit older terrain with the expanded classifications. New recordings scan the loaded board automatically. The visible viewport still provides motion and diagnostic measurements. The separate board scan includes clipped and off-screen image placements, plus recognized whole-tile CSS backgrounds. Images still waiting to load, invisible templates and items outside the board grid are excluded. Board size alone is never evidence of a tile. No additional game requests are issued.
 
-The mapper recognizes 17 size-specific patterns for paths, walls and obstacles. A matching terrain pattern can be included from one aligned sighting. Appearance and collision are tracked separately. The mapper expands only calibrated rectangles, using the top-left anchor, eastward columns and southward rows. During scroll animation three matching static anchor locations from the last aligned view are required for terrain-only collection. A visit still requires coordinate agreement. Diagnostic exports retain separate buffered images and normal visible items.
+The mapper recognizes 22 size-specific patterns for paths, walls and obstacles. A matching terrain pattern can be included from one aligned sighting. Appearance and collision are tracked separately. The mapper expands only calibrated rectangles, using the top-left anchor, eastward columns and southward rows. During scroll animation three matching static anchor locations from the last aligned view are required for terrain-only collection. A visit still requires coordinate agreement. Diagnostic exports retain separate buffered images and normal visible items.
 
 Run `python3 src/d1.py terrain` privately to expand uploaded anchors into candidate cells before review. Inspect any disagreement, including placement overrides and different sprite variants, against the original evidence. The command is read-only. Refer to the original observation review for unknown IDs. Neither new unknown sprites nor objects that might be transparent should be expanded automatically. Never connect gaps by interpolation.
 
@@ -121,13 +121,9 @@ node tests/browser.cjs
 
 - The [official wiki](https://wiki.torn.com/wiki/Christmas_Town) and [Torn terms](https://www.torn.com/rules.php#tab=terms_of_use&part=how_you_may_use_material_on_our_site) did not establish a reusable tile library. Obtain authorized full-resolution assets and references before comparing colors, shapes, texture, placement, alignment, proportions and transitions. No original visual fidelity is claimed.
 
-**Layers → Passageways → Find** cycles through purple arches on mapped corridors. These identify passageway tiles independently of recorded portal crossings. Green portal arrows shrink when zoomed out.
+## Automatic Mapper v5.3.2
 
-**Layers → Recently discovered** highlights automatic D1 discoveries from the last 24 hours. Cyan marks new cells and orange marks newly verified paths. A cell in both groups counts as new until its first sighting leaves the window. Repeat visits do not restart the clock. The viewer checks for expired highlights even when no uploads arrive.
-
-## Automatic Mapper v5.3.1
-
-[Install Automatic Mapper v5.3.1](https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js) or import it into Torn PDA. The original script name, namespace and update URLs remain in the metadata so existing installations can update in place. If the script manager prompts, approve the new HTTP grants for api.github.com, raw.githubusercontent.com and christmas-town-map.tuserver.workers.dev. Only these public hosts are needed. No API key is required. Check current Torn rules before use. The script activates on Torn URLs containing christmasTown, christmas_town or christmas-town.
+[Install Automatic Mapper v5.3.2](https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js) or import it into Torn PDA. The original script name, namespace and update URLs remain in the metadata so existing installations can update in place. If the script manager prompts, approve the new HTTP grants for api.github.com, raw.githubusercontent.com and christmas-town-map.tuserver.workers.dev. Only these public hosts are needed. No API key is required. Check current Torn rules before use. The script activates on Torn URLs containing christmasTown, christmas_town or christmas-town.
 
 1. Enter **the Labyrinth** and keep the coordinate bar and board visible. The script recognizes Christmas Town board geometry but cannot distinguish different towns with the same layout. Use the portal controls above for transfers and stop before visiting unrelated maps.
 2. Choose **Mapper → Start recording** and explore manually. The minimized indicator shows synchronized coordinates, previous coverage and diagnostic sample count. **Syncing** means the label or board is still settling. **Local** means the published reference has yet to be confirmed. Tap the indicator to inspect the last aligned position.

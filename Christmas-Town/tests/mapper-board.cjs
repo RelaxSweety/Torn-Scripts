@@ -45,8 +45,17 @@ async function test(browser) {
   })
   await page.addScriptTag({content:script})
   await page.click('#open')
+  // Simulate the PDA panel covering the coordinate strip.
+  await page.evaluate(()=>{
+    const cover=document.createElement('div')
+    cover.style.cssText='position:fixed;inset:0 0 auto;height:32px;background:black'
+    const host=document.querySelector('#ct-render-probe')
+    host.shadowRoot.append(cover)
+    if(document.elementFromPoint(50,16)!==host) throw Error('Strip is not covered')
+  })
   await page.click('#start')
   await page.waitForTimeout(450)
+  assert.match(await page.locator('#status').textContent(),/Coordinate candidate 363, 435/)
   await page.click('#open')
   await page.click('#stop')
   await page.click('#viewBundle')
