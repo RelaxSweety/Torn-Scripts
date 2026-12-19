@@ -70,7 +70,7 @@ node tests/browser.cjs
 
 - The [official wiki](https://wiki.torn.com/wiki/Christmas_Town) and [Torn terms](https://www.torn.com/rules.php#tab=terms_of_use&part=how_you_may_use_material_on_our_site) did not establish a reusable tile library. Obtain authorized full-resolution assets and references before comparing colors, shapes, texture, placement, alignment, proportions and transitions. No original visual fidelity is claimed.
 
-## Inspecting Christmas Town rendering
+## Rendering Probe v2
 
 [Install the optional rendering probe](https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js) in a userscript manager, or import its source into Torn PDA. Check current Torn rules before use. The probe activates on Torn URLs containing christmasTown, christmas_town or christmas-town. Reload on the game page if needed.
 
@@ -78,6 +78,13 @@ node tests/browser.cjs
 2. Minimize, move manually one cell east if possible, wait for drawing to finish, then reopen and choose **Sample again**. Repeat north if possible. Keep the browser viewport and page scroll fixed. Record actual movement directions separately.
 3. Choose **Save JSON** or use **View JSON** and copy the text. Review the numeric examples before sharing. Only the latest ten samples are kept in memory. Reset or reload clears them.
 
-Repeated element sizes, CSS offsets and tile field counts suggest possible grid rendering. Coordinate examples may be local indices. Compare them against known movement before drawing conclusions. The probe inspects overlapping element boxes, so clipped or covered elements and other UI can skew the counts. A canvas reports display and buffer dimensions only. The probe cannot distinguish WebGL from 2D, inspect frame contents or detect pixel changes. It never requests a rendering context, captures pixels, reads network traffic, sends data or edits the published map.
+### Reading a v2 report
+
+- Each selection starts a fresh series. **Sample again** compares consecutive samples in the same series. A stationary control sample before moving helps identify animation. Screen coordinates use CSS pixels from the selection’s top left, positive right and down. An eastward step may shift the scenery left.
+- `items` records image positions, displayed and natural sizes, transforms, opacity, object fitting, DOM order, computed z-index and hit-test rank. `parent` indexes `containers` up to four levels deep. Hit tests can miss elements that ignore pointer events. Stacking contexts and transparency can affect visible order.
+- `occurrences` counts image IDs. IDs are deterministic fingerprints of HTTP(S) origins and paths. Query strings and fragments are ignored, so query-only variants merge. Other schemes have null IDs. Treat IDs as pseudonyms. No raw URLs or page text are exported.
+- `grid` reports common gaps and alignment within half a pixel of the most frequent offset modulo 30. The pitch is a hypothesis. Multiple-cell objects can overlap.
+- `comparison.delta` requires at least three matching votes and a strict majority among loaded, uniquely matched image appearances. Repeated identical appearances are excluded from voting. `singleStep30` tests a horizontal or vertical 30 px displacement at 0.01 px precision. Null indicates insufficient agreement. `changes` records appearance counts and `labelDelta` compares single numeric label candidates. Neither establishes player movement or verified world coordinates.
+- Select only visible game content. The probe checks clipping and common opaque covers, but complex masks and overlays can affect results. Scans stop at 15,000 elements or 500 image records. It cannot distinguish WebGL from 2D or inspect frames. It never requests a rendering context, captures pixels, reads network traffic, sends reports or edits the published map.
 
 Run `node tests/probe.cjs` with Playwright and Chromium to test synthetic desktop and touch views.
