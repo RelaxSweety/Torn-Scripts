@@ -1,7 +1,7 @@
 {
   "version": 1,
   "fields": ["x","y","terrain","asset","orientation","walkable","overlays","status"],
-  "grid": {"east": "+x", "north": "+y"},
+  "grid": {"east": "+x", "north": "+y", "unit": "cell", "rotation": "clockwise degrees"},
   "initialGeometry": "61b38dba6c30733743472bf082d9c1bf7d22fd76",
   "markers": {
     "exits": [
