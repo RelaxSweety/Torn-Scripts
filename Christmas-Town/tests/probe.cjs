@@ -11,10 +11,10 @@ async function run(browser,mobile){
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <style>body{margin:20px}canvas{display:block;width:200px;height:100px}
     .tile{display:inline-block;width:32px;height:32px;background-image:url(data:image/png;base64,private)}</style>
-    <div id="readout">361,428</div>
-    <div id="view" style="position:relative;overflow:hidden;width:345px;height:330px">
-    <div id="board" style="position:absolute;left:-10560px;top:-2040px;width:30030px;height:30000px;z-index:200">
-    <div style="position:absolute;top:2190px;left:10635px;display:flex;z-index:3" id="tiles">
+    <div id="readout">363,435</div>
+    <div id="view" style="position:relative;overflow:hidden;width:330px;height:330px">
+    <div id="board" style="position:absolute;left:-10740px;top:-1800px;width:30030px;height:30000px;z-index:200">
+    <div style="position:absolute;top:1950px;left:10800px;display:flex;z-index:3" id="tiles">
       ${[1,2,3,4,5,5].map(i=>'<img style="width:30px;height:30px;transform:scaleX(-1)" src="/tiles/private'+i+'.svg?secret=token">').join('')}
     </div>
     </div>
@@ -33,6 +33,20 @@ async function run(browser,mobile){
     </div><script>HTMLCanvasElement.prototype.getContext=()=>{throw Error('context accessed')}</script>`}))
   await page.route('**/tiles/**',route=>route.fulfill({contentType:'image/svg+xml',
     body:'<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60"><rect width="60" height="60"/></svg>'}))
+  let offline=false
+  const sha='a'.repeat(40)
+  const requests=[]
+  await page.route('https://api.github.com/**',route=>{
+    requests.push(route.request().url())
+    return route.fulfill(offline?{status:503}:{json:[{sha}]})
+  })
+  await page.route('https://raw.githubusercontent.com/**',route=>{
+    requests.push(route.request().url())
+    return route.fulfill({json:{version:1,grid:{north:'+y',east:'+x'},tiles:[
+      [363,435,'corridor',null,0,true,[],'verified'],
+      [364,435,'wall',null,0,false,[],'preliminary']
+    ]}})
+  })
   await page.goto('https://www.torn.com/index.php')
   await page.addScriptTag({content:script})
   assert.equal(await page.locator('#ct-render-probe').count(),0)
@@ -56,9 +70,9 @@ async function run(browser,mobile){
   },[dx,dy])
   await page.evaluate(()=>{
     document.querySelector('#coords').innerHTML='Position: <span>X = 341</span><span>Y = 365</span>'
-    document.querySelector('#readout').textContent='362,428'
+    document.querySelector('#readout').textContent='364,435'
     for(const img of document.querySelectorAll('#tiles img')) img.src=img.src.split('?')[0]+'?secret=changed'
-    document.querySelector('#board').style.left='-10590px'
+    document.querySelector('#board').style.left='-10770px'
   })
   await waitForCount(2)
   for(let i=0;i<10;i++){
@@ -101,7 +115,7 @@ async function run(browser,mobile){
   const [download]=await Promise.all([page.waitForEvent('download'),press('save')])
   assert.equal(fs.readFileSync(await download.path(),'utf8'),json)
   assert.equal(samples.length,13)
-  assert.deepEqual(base.layout.readout,[361,428])
+  assert.deepEqual(base.layout.readout,[363,435])
   assert.deepEqual(moved.movement.readoutDelta,[1,0])
   assert.equal(moved.movement.direction,'east')
   assert(moved.movement.supported)
@@ -113,7 +127,33 @@ async function run(browser,mobile){
   assert.equal(samples[12].mutations.removed,1)
   assert.equal(base.layout.hierarchy.at(-1).overflow[0],'hidden')
   assert(base.layers.some(layer=>layer.board))
+  const getMap=async()=>{
+    await press('viewMap')
+    return JSON.parse(await page.locator('textarea').inputValue())
+  }
+  assert.equal(requests.length,2)
+  assert(requests[1].endsWith('/'+sha+'/Christmas-Town/data/map.json'))
+  const map=await getMap()
+  assert.equal(map.publishedRevision,sha)
+  assert.equal(map.format,'ct-labyrinth-observations/4')
+  assert.equal(map.session.held,5)
+  assert.deepEqual(map.positions,[[363,435],[364,435]])
+  assert.equal(map.objects.length,6)
+  assert.equal(map.assetCounts.length,5)
+  assert.deepEqual([map.objects[0].x,map.objects[0].y],[360,435])
+  assert.deepEqual(map.review,[[364,435]])
+  assert.equal(map.coverage.published,2)
+  assert.equal(map.coverage.verified,1)
+  assert.equal(map.coverage.cells,121)
+  const [file]=await Promise.all([page.waitForEvent('download'),press('exportMap')])
+  assert.deepEqual(JSON.parse(fs.readFileSync(await file.path(),'utf8')),map)
+  offline=true
+  await press('refresh')
+  await page.waitForFunction(()=>!document.querySelector('#ct-render-probe').shadowRoot.querySelector('#refresh').disabled)
+  assert.equal((await getMap()).publishedRevision,null)
+  assert.match(await page.textContent('#summary'),/unconfirmed/)
   await press('clear')
+  assert.equal((await getMap()).objects.length,6)
   assert(await page.isDisabled('#save'))
   await page.locator('#board').evaluate(el=>el.hidden=true)
   await press('start')
@@ -123,6 +163,29 @@ async function run(browser,mobile){
   await press('stop')
   await press('show')
   assert.equal(JSON.parse(await page.locator('textarea').inputValue()).samples.length,1)
+  await page.reload()
+  await page.addScriptTag({content:script})
+  await press('open')
+  assert.equal((await getMap()).objects.length,6)
+  await press('start')
+  await waitForCount(1)
+  await page.evaluate(()=>{
+    document.querySelector('#readout').textContent='366,435'
+    document.querySelector('#board').style.left='-10830px'
+  })
+  await waitForCount(2)
+  await press('open')
+  await press('stop')
+  const after=await getMap()
+  assert.equal(after.session.gaps.length,1)
+  assert.deepEqual(after.positions,[[363,435],[364,435],[366,435]])
+  assert.equal(after.session.newObjects,0)
+  assert(after.coverage.priorLocal>0)
+  await page.locator('summary').filter({hasText:'Local storage'}).click()
+  page.once('dialog',dialog=>dialog.accept())
+  await press('forget')
+  assert(await page.isDisabled('#exportMap'))
+  assert.equal(await page.evaluate(()=>localStorage.getItem('ct.labyrinth.observations.v4')),null)
   assert.deepEqual(errors,[])
   console.log(mobile?'Touch passed':'Desktop passed')
   await page.close()

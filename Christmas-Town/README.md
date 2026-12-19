@@ -70,16 +70,26 @@ node tests/browser.cjs
 
 - The [official wiki](https://wiki.torn.com/wiki/Christmas_Town) and [Torn terms](https://www.torn.com/rules.php#tab=terms_of_use&part=how_you_may_use_material_on_our_site) did not establish a reusable tile library. Obtain authorized full-resolution assets and references before comparing colors, shapes, texture, placement, alignment, proportions and transitions. No original visual fidelity is claimed.
 
-## Rendering Probe v3
+## Automatic Mapper v4
 
-[Install the optional rendering probe](https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js) in a userscript manager, or import its source into Torn PDA. Check current Torn rules before use. The probe activates on Torn URLs containing christmasTown, christmas_town or christmas-town. Reload on the game page if needed.
+[Install Automatic Mapper v4](https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js) or import it into Torn PDA. The original script name, namespace and update URLs remain in the metadata so existing installations can update in place. Check current Torn rules before use. The script activates on Torn URLs containing christmasTown, christmas_town or christmas-town.
 
-1. Open the Labyrinth, keep the map visible and tap **Map probe → Start recording**. A successful start minimizes the panel. If the probe is waiting, leave the maze visible while it retries detection.
-2. Explore manually. The recording button shows the sample count. Reopen the panel to check the latest reading or stop. Keep the coordinate bar visible if possible. Repeated identical views are skipped. Animation, loading and DOM changes can produce multiple samples for one step.
-3. Tap **Stop recording**, then **Save JSON** or **View JSON** to copy the report. Review it before sharing. Save before resetting, navigating away or reloading. Recording stays in memory and stops at approximately 24 MB of sample data to protect mobile devices. Save and reset to start another part.
+1. Enter **the Labyrinth** and keep the coordinate bar and board visible. The script recognizes Christmas Town board geometry but cannot distinguish different towns with the same layout. Only start in the Labyrinth and stop before changing maps.
+2. Choose **Mapper → Start recording** and explore manually. The minimized indicator shows synchronized coordinates, previous coverage and diagnostic sample count. **Syncing** means the label or board is still settling. **Local** means the GitHub reference has yet to be confirmed. Tap the indicator to inspect the last aligned position.
+3. Expand **Coverage map** to see the current north-up grid. Published includes preliminary cells. Unverified counts every coordinate without verified published terrain. Prior local includes earlier visits in this session. New counts newly observed local coordinates absent from the available reference. Unseen means no record in either available source. A review flag indicates a published dispute or a recorded position on a published blocked tile. This comparison never overwrites either record.
+4. **Export map** saves all local observations. **View map JSON** provides a copyable fallback. **Stop recording** enables the separate diagnostic **Save JSON** and **View JSON** buttons. Reset recording clears only the diagnostic session. Diagnostics stay in memory and stop at about 24 MB. Save before resetting or leaving the page.
+5. Observations persist in this browser's Torn site storage, accessible to scripts on that origin. Export before changing browser, device or hostname. A storage warning means changes may exist only in memory. **Local storage → Erase local map** requires confirmation and leaves diagnostics intact.
 
-### Reading a v3 report
+### Local map data
 
+- Each start and **Check GitHub** request reads the latest public GitHub commit touching data/map.json and its SHA-pinned file. No observations, cookies or game credentials are sent. If either request fails, the status warns that comparison is local only. Browser policy, network failures or GitHub quotas can block reads.
+- The mapper independently computes the center using the observed 1,001 by 1,000 board, with X increasing east and Y increasing north. It accepts only grid-aligned frames with matching numeric readouts and complete scans. A jump between accepted positions is logged as a gap. No intermediate positions are inferred.
+- `ct-labyrinth-observations/4` contains unique positions, unclassified image placements, asset counts, session gaps and review candidates. Each fully visible, loaded, grid-aligned board image contributes a top-left anchor, width and height in cells, transform and fingerprint. Multiple layers can share a cell. Occupied positions and object anchors count as local evidence. An image footprint alone cannot establish terrain, identity or walkability.
+- Treat local exports as unverified evidence. Review temporary objects, player graphics, trail effects and coordinate alignment before integrating observations. Never replace data/map.json with an export. No map writes, automatic gameplay, art downloads or Worker deployment are required.
+
+### Reading the retained v3 diagnostic report
+
+- Each sample includes an additional `mapping` field showing acceptance or the reason it was held.
 - The recorder searches for a visible board matching the observed 30,030 × 30,000 CSS pixel dimensions or a proportional equivalent and a clipping ancestor. It waits if detection fails. Only the viewport is sampled for image details. Larger board dimensions alone cannot establish whether unseen terrain is loaded.
 - `layout` describes the board offset, ancestor sizes, scrolling and clipping. `readout` is a numeric candidate from the strip immediately above the map. `layers` lists possible overlays, gradients and masks. Their functions are unverified. No player, terrain or walkability classifications are published.
 - `movement.direction` estimates a single north-up camera step from the inverse board displacement. A downward board shift suggests north. An independent one-to-one comparison of repeated images scores stationary and four neighboring shifts. `supported` means at least three matches and a unique best score agreeing with the board. Numerical Y direction still needs calibration. Screen positions use the viewport origin, right and down positive.

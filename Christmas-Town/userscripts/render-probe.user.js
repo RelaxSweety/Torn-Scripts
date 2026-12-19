@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Christmas Town — Map rendering probe
 // @namespace    https://github.com/RelaxSweety/Torn-Scripts
-// @version      3.0.0
+// @version      4.0.0
 // @updateURL    https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
 // @downloadURL  https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
-// @description  Record visible map rendering automatically during manual exploration. Local JSON only.
+// @description  Automatic Mapper v4 for the Labyrinth. Compare local observations with GitHub and export diagnostics.
 // @match        https://www.torn.com/*
 // @match        https://torn.com/*
 // @run-at       document-idle
@@ -31,16 +31,35 @@
       button:disabled{opacity:.45;cursor:default}
       b{color:#82efcb} p{white-space:pre-line;margin:7px 0}
       textarea{width:100%;box-sizing:border-box;height:110px}
+      #summary{color:#d4f1ec} #status{font-size:12px;color:#bfd1e3}
+      details{margin:8px 0;font-size:13px} summary,a{color:#82efcb;cursor:pointer}
+      pre{font:15px/1.15 monospace;letter-spacing:4px;text-align:center;overflow:auto}
+      #open{max-width:85vw;font-size:12px}
       [hidden]{display:none!important}
     </style>
-    <button id="open">Map probe</button>
+    <button id="open">Mapper</button>
     <section hidden>
-      <b>Christmas Town · Rendering Probe v3</b>
-      <p id="status" role="status">Open the maze, then start recording. The probe detects the map automatically. Stop before leaving this page.</p>
+      <b>Labyrinth · Automatic Mapper v4</b>
+      <p id="status" role="status">Only start inside the Labyrinth. Observations stay on this device.</p>
       <button id="start">Start recording</button><button id="stop" disabled>Stop recording</button>
+      <button id="hide">Minimize</button>
+      <p id="summary"></p>
+      <details><summary>Coverage map · North ↑</summary>
+        <pre id="coverage"></pre>
+        V verified · P published · L prior local · + new local · ! review · · unseen
+        <p>Local marks are observed positions or object anchors. Terrain is unverified.</p>
+        <a href="https://christmas-town-map.tuserver.workers.dev/" target="_blank" rel="noopener noreferrer">Open published map</a>
+      </details>
+      <button id="refresh">Check GitHub</button>
+      <button id="viewMap">View map JSON</button><button id="exportMap">Export map</button>
+      <details><summary>Local storage</summary>
+        <p>This browser stores Labyrinth observations on the Torn site. Export before clearing.</p>
+        <button id="forget" disabled>Erase local map</button>
+      </details>
+      <p>Recording diagnostics</p>
       <button id="save" disabled>Save JSON</button><button id="show" disabled>View JSON</button>
+      <button id="clear" disabled>Reset recording</button>
       <textarea hidden readonly aria-label="Local JSON report"></textarea>
-      <button id="clear" disabled>Reset</button><button id="hide">Minimize</button>
     </section>`
   const $ = id => root.getElementById(id)
   const panel = root.querySelector('section')
@@ -213,7 +232,7 @@
           return css.opacity==='1' && css.backgroundColor.startsWith('rgb(')
         })) continue
         const parent = container(el.parentElement)
-        items.push({...describe(el,r,style),node:identity(el),id:assetId(el),natural:[el.naturalWidth,el.naturalHeight],
+        items.push({...describe(el,r,style),node:identity(el),onBoard:board.contains(el),id:assetId(el),natural:[el.naturalWidth,el.naturalHeight],
           parent,order:items.length,hitRank:rank<0?null:rank,
           clipped:overlap<r.width*r.height-0.1,objectFit:style.objectFit,objectPosition:style.objectPosition})
       }
@@ -379,9 +398,237 @@
       visibleNodes:{retained,repositioned,reassigned,entered:b.items.length-retained,left:a.items.length-retained}}
   }
 
+  // Local observations are deliberately separate from the published terrain schema.
+  const storageKey='ct.labyrinth.observations.v4'
+  const repo='RelaxSweety/Torn-Scripts'
+  const path='Christmas-Town/data/map.json'
+  const objects=new Map(), positions=new Set(), anchors=new Set()
+  let published=null, revision=null, sourceStatus='GitHub · unchecked', storageWarning=''
+  let current=null, synced=false, baseline=new Set(), previous=null, session=null
+  const keyOf=pair=>pair.join(',')
+  const parseKey=key=>key.split(',').map(Number)
+  const objectKey=o=>[o.x,o.y,o.id,o.w,o.h,o.transform].join('|')
+  const known=()=>new Set([...positions,...anchors])
+
+  function mergeLocal() {
+    const raw=localStorage.getItem(storageKey)
+    if (!raw) return
+    const saved=JSON.parse(raw)
+    if (saved.version!==4) throw Error('Unknown local map')
+    for (const key of saved.positions) if (/^-?\d+,-?\d+$/.test(key)) positions.add(key)
+    for (const o of saved.objects) {
+      if (!Number.isInteger(o.x) || !Number.isInteger(o.y) || !/^img-[0-9a-f]{16}$/.test(o.id)) continue
+      objects.set(objectKey(o),o)
+      anchors.add(keyOf([o.x,o.y]))
+    }
+  }
+  function persist() {
+    try {
+      mergeLocal()
+      localStorage.setItem(storageKey,JSON.stringify({version:4,positions:[...positions],objects:[...objects.values()]}))
+      storageWarning=''
+    } catch { storageWarning='Storage unavailable · export before leaving' }
+  }
+  try { mergeLocal() } catch { storageWarning='Storage unavailable · memory only' }
+
+  // These public reads never include game cookies, URLs or observations.
+  async function refreshPublished() {
+    if ($('refresh').disabled) return
+    $('refresh').disabled=true
+    sourceStatus='Checking GitHub…'
+    updatePanel()
+    const controller=new AbortController()
+    const timeout=setTimeout(()=>controller.abort(),12000)
+    async function read(url) {
+      const response=await fetch(url,{signal:controller.signal,credentials:'omit',cache:'no-store',
+        redirect:'error',referrerPolicy:'no-referrer'})
+      if (!response.ok) throw Error('Unavailable')
+      return response.json()
+    }
+    try {
+      const [head]=await read('https://api.github.com/repos/'+repo+'/commits?sha=main&path='+
+        encodeURIComponent(path)+'&per_page=1&check='+Date.now())
+      if (!/^[a-f0-9]{40}$/.test(head.sha)) throw Error('Invalid revision')
+      const map=await read('https://raw.githubusercontent.com/'+repo+'/'+head.sha+'/'+path)
+      if (map.version!==1 || !Array.isArray(map.tiles) || !map.tiles.length ||
+          map.grid?.north!=='+y' || map.grid?.east!=='+x') throw Error('Invalid grid')
+      const index=new Map()
+      for (const row of map.tiles) {
+        const [x,y,type,,,walk,,status]=row
+        const key=keyOf([x,y])
+        if (index.has(key) || !Number.isSafeInteger(x) || !Number.isSafeInteger(y) ||
+            !['verified','uncertain','preliminary','conflict'].includes(status) ||
+            !['wall','corridor','obstacle','unknown','possibleExit'].includes(type) ||
+            ![true,false,null].includes(walk)) throw Error('Invalid cell')
+        index.set(key,{status,type,walk})
+      }
+      published=index
+      revision=head.sha
+      sourceStatus='GitHub · '+revision.slice(0,8)
+    } catch {
+      published=null
+      revision=null
+      sourceStatus='GitHub unconfirmed · local only'
+    } finally {
+      clearTimeout(timeout)
+      $('refresh').disabled=false
+      updatePanel()
+    }
+  }
+
+  // Calibration observed in the Labyrinth: X starts at the board's left
+  // edge, Y increases north from its midpoint. Check the label independently.
+  function project(data) {
+    const {layout,selection,items}=data
+    const {offset,readout,hierarchy}=layout
+    const [width,height]=hierarchy[0].display
+    const pitch=height/1000
+    const cols=Math.round(selection[0]/pitch), rows=Math.round(selection[1]/pitch)
+    const aligned=n=>Math.abs(n-Math.round(n))*pitch<=0.5
+    const grid=[selection[0]/pitch,selection[1]/pitch,...offset.map(n=>n/pitch)]
+    if (!pitch || Math.abs(width-1001*pitch)>0.5 || cols%2!==1 || rows%2!==1 ||
+        !grid.every(aligned)) return {reason:'Waiting for grid alignment'}
+    const center=[Math.floor(cols/2)-Math.round(offset[0]/pitch),500-Math.floor(rows/2)+Math.round(offset[1]/pitch)]
+    if (!readout || keyOf(center)!==keyOf(readout)) return {reason:'Waiting for coordinate agreement',center}
+    if (data.truncated) return {reason:'Incomplete scan',center}
+    const sightings=[]
+    for (const item of items) {
+      if (item.onBoard===false || !item.id || item.clipped || !item.natural[0] || !item.opacity) continue
+      const rel=item.xy.map((n,i)=>(n-offset[i])/pitch)
+      const span=item.display.map(n=>n/pitch)
+      if (![...rel,...span].every(aligned) || span.some(n=>n<0.99)) continue
+      const [w,h]=span.map(Math.round)
+      const x=Math.round(rel[0]), y=500-Math.round(rel[1])
+      if (item.xy.some((n,i)=>n<-.5 || n+item.display[i]>selection[i]+.5)) continue
+      sightings.push({x,y,id:item.id,w,h,transform:[item.transform,item.rotate,item.scale].join(' ')})
+    }
+    return {center,cols,rows,sightings}
+  }
+
+  function observe(data) {
+    const frame=project(data)
+    synced=!frame.reason
+    if (!synced) {
+      session.held++
+      data.mapping={state:frame.reason,center:frame.center}
+      return
+    }
+    const {center,sightings}=frame
+    if (previous && previous.series===data.series) {
+      const distance=center.reduce((n,v,i)=>n+Math.abs(v-previous.center[i]),0)
+      if (distance>1) session.gaps.push({from:previous.center,to:center,elapsedMs:data.elapsedMs})
+    }
+    // A revisit counts earlier observations in this recording as prior coverage.
+    if (!previous || previous.series!==data.series || keyOf(previous.center)!==keyOf(center)) baseline=known()
+    previous={series:data.series,center}
+    current={center,cols:frame.cols,rows:frame.rows}
+    const before=positions.size+objects.size
+    positions.add(keyOf(center))
+    session.accepted++
+    for (const o of sightings) {
+      const key=objectKey(o)
+      if (objects.has(key)) continue
+      objects.set(key,o)
+      anchors.add(keyOf([o.x,o.y]))
+      session.newObjects++
+    }
+    data.mapping={state:'aligned',center,observations:sightings.length}
+    if (before!==positions.size+objects.size) persist()
+  }
+
+  function coverage() {
+    if (!current) return null
+    const {center:[x,y],cols,rows}=current
+    const stats={cells:cols*rows,published:0,verified:0,priorLocal:0,newLocal:0,unseen:0,review:0}
+    const lines=[]
+    for (let row=0;row<rows;row++) {
+      let line=''
+      for (let col=0;col<cols;col++) {
+        const key=keyOf([x+col-Math.floor(cols/2),y+Math.floor(rows/2)-row])
+        const cell=published?.get(key)
+        const prior=baseline.has(key), local=positions.has(key)||anchors.has(key)
+        const review=cell && (cell.status==='conflict' || (positions.has(key) && cell.walk===false))
+        if (cell) stats.published++
+        if (cell?.status==='verified') stats.verified++
+        if (review) stats.review++
+        if (!cell && prior) stats.priorLocal++
+        if (!cell && local && !prior) stats.newLocal++
+        if (!cell && !local) stats.unseen++
+        line+=review?'!':cell?.status==='verified'?'V':cell?'P':prior?'L':local?'+':'·'
+      }
+      lines.push(line)
+    }
+    const mapped=stats.published+stats.priorLocal
+    const label=mapped===stats.cells?'Already recorded':mapped?'Partial coverage':'New area'
+    if (!published) stats.published=stats.verified=stats.review=null
+    return {label,stats,lines}
+  }
+
+  function updatePanel() {
+    const c=coverage()
+    const summary=c?(synced?'':'Last aligned · ')+keyOf(current.center)+' · '+c.label:'Waiting for aligned position'
+    const stats=c?.stats
+    $('summary').textContent=[
+      summary,
+      c && current.cols+' × '+current.rows+' · Published '+(published?stats.published:'?')+
+        ' · Prior local '+stats.priorLocal+' · New '+stats.newLocal,
+      c && 'Unverified '+(published?stats.cells-stats.verified:'?')+' · Review '+(published?stats.review:'?')+
+        ' · Unseen '+stats.unseen,
+      objects.size+' objects · '+new Set([...objects.values()].map(o=>o.id)).size+' asset IDs',
+      session && session.newObjects+' new objects · '+session.held+' held frames · '+session.gaps.length+' gaps',
+      sourceStatus,storageWarning
+    ].filter(Boolean).join('\n')
+    $('coverage').textContent=c?c.lines.join('\n'):'No synchronized position yet'
+    $('forget').disabled=recording || !positions.size
+    $('exportMap').disabled=$('viewMap').disabled=!positions.size
+    $('open').textContent=recording?(view?'● '+(synced?keyOf(current.center)+' · '+c.label:'Syncing')+
+      (published?'':' · Local')+' · '+samples.length:'Waiting for map'):'Mapper'
+  }
+
+  function localReport() {
+    return JSON.stringify({format:'ct-labyrinth-observations/4',grid:{east:'+x',north:'+y',anchor:'top left'},
+      status:'unverified',publishedRevision:revision,latest:current,coverage:coverage()?.stats,
+      session,positions:[...positions].map(parseKey),objects:[...objects.values()],
+      assetCounts:count([...objects.values()].map(o=>o.id)),
+      review:published?[...positions].filter(k=>published.get(k)?.walk===false).map(parseKey):null},null,2)
+  }
+  function download(filename,content) {
+    const link=document.createElement('a')
+    link.href=URL.createObjectURL(new Blob([content],{type:'application/json'}))
+    link.download=filename
+    link.click()
+    setTimeout(()=>URL.revokeObjectURL(link.href),30000)
+  }
+  function displayReport(text) {
+    area.hidden=false
+    area.value=text
+    area.select()
+  }
+  $('forget').onclick=()=>{
+    if (recording || !confirm('Erase all local Labyrinth observations on this site? Recording diagnostics will remain.')) return
+    try {
+      localStorage.removeItem(storageKey)
+      objects.clear()
+      positions.clear()
+      anchors.clear()
+      baseline.clear()
+      current=previous=session=null
+      synced=false
+      storageWarning=''
+      area.value=''
+      area.hidden=true
+      updatePanel()
+    } catch { $('status').textContent='Storage unavailable. Could not erase the local map.' }
+  }
+  $('refresh').onclick=refreshPublished
+  $('viewMap').onclick=()=>displayReport(localReport())
+  $('exportMap').onclick=()=>download('labyrinth-observations.json',localReport())
+  baseline=known()
+  updatePanel()
+
   function renderStatus(message) {
     $('status').textContent=message
-    $('open').textContent=recording ? (view?'● Recording · '+samples.length:'Waiting for map') : 'Map probe'
+    updatePanel()
     $('start').disabled=recording || !!samples.length
     $('stop').disabled=!recording
     for (const id of ['save','show','clear']) $(id).disabled=recording || !samples.length
@@ -390,6 +637,7 @@
   function detach() {
     observer.disconnect()
     board=view=last=null
+    if (recording) synced=false
     pending=null
     signature=''
     added=removed=0
@@ -443,7 +691,8 @@
       return
     }
     pending=key
-    if (!force && !dirty && now-lastCheck<600) return
+    // Header coordinates may settle independently of mutations inside the board.
+    if (!force && !dirty && now-lastCheck<(synced?600:180)) return
     lastCheck=now
     dirty=false
     const geometry=layout()
@@ -464,6 +713,7 @@
       data.comparison=compare(last,data)
       data.movement=movement(last,data)
     }
+    observe(data)
     last=data
     // Store compact strings instead of keeping every DOM snapshot alive.
     const encoded=JSON.stringify(data)
@@ -473,7 +723,7 @@
     renderStatus(['Recording · '+samples.length+' samples · '+data.images+' images',
       geometry.readout?'Coordinate candidate '+geometry.readout.join(', '):'No coordinate label found',
       m?.direction?'Estimated '+m.direction+(m.supported?' · images agree':' · unconfirmed'):'',
-      data.truncated?'Scan limit reached.':'','Minimize and explore. Stop before leaving the page.'].filter(Boolean).join('\n'))
+      synced?'':data.mapping.state,'Stop before leaving the page.'].filter(Boolean).join('\n'))
     if (bytes>=24000000) finish('Recording limit reached. Save this part before resetting.')
   }
 
@@ -492,7 +742,13 @@
   }
   $('start').onclick=()=>{
     if (recording || samples.length) return
+    baseline=known()
+    current=previous=null
+    synced=false
+    session={accepted:0,held:0,newObjects:0,gaps:[]}
+    area.hidden=true
     recording=true
+    refreshPublished()
     started=performance.now()
     retryAt=0
     timer=setInterval(()=>tick(),90)
@@ -505,23 +761,15 @@
     if (recording) finish('Recording stopped.')
   }
   document.addEventListener('visibilitychange',()=>{ if (recording) tick(true) })
-  $('show').onclick = () => {
-    area.hidden = false
-    area.value = report()
-    area.select()
-  }
-  $('save').onclick = () => {
-    const link = document.createElement('a')
-    link.href = URL.createObjectURL(new Blob([report()],{type:'application/json'}))
-    link.download = 'ct-render-probe.json'
-    link.click()
-    setTimeout(()=>URL.revokeObjectURL(link.href),30000)
-  }
+  $('show').onclick=()=>displayReport(report())
+  $('save').onclick=()=>download('ct-render-probe.json',report())
   $('clear').onclick = () => {
     samples.length = 0
     area.value = ''
     area.hidden = true
     bytes=series=0
-    renderStatus('Report cleared. Ready to record.')
+    baseline=known()
+    session=null
+    renderStatus('Diagnostics cleared. Local map retained. Ready to record.')
   }
 })()
