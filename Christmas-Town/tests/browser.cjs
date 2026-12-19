@@ -1,14 +1,16 @@
 const {chromium}=require('playwright')
 const assert=require('node:assert/strict')
-const fs=require('node:fs')
+const site=process.env.LIVE_SITE
+const {execFileSync}=require('node:child_process')
+const expected=site && execFileSync('git',['log','-1','--format=%H','--','data/map.json'],{encoding:'utf8'}).trim()
 const map=require('../data/map.json')
 async function run(browser,mobile){
   const page=await browser.newPage({viewport:mobile?{width:390,height:844}:{width:1280,height:800},hasTouch:mobile,isMobile:mobile})
-  page.setDefaultTimeout(4000)
+  page.setDefaultTimeout(site?15000:4000)
   const errors=[]
   page.on('pageerror',e=>errors.push(e.message))
   let version=1,count=0,png
-  await page.route('**/*',async route=>{
+  if(!site) await page.route('**/*',async route=>{
     const path=new URL(route.request().url()).pathname
     if(path==='/map.json'){
       count++
@@ -24,12 +26,30 @@ async function run(browser,mobile){
     if(path.endsWith('.png')) return route.fulfill({contentType:'image/png',body:Buffer.from(png,'base64')})
     return route.fulfill({path:'public'+(path==='/'?'/index.html':path)})
   })
-  await page.goto('https://test/')
+  async function checkLive(action) {
+    const start=performance.now()
+    const [response]=await Promise.all([
+      page.waitForResponse(r=>new URL(r.url()).pathname==='/map.json'),action()
+    ])
+    assert.equal(response.status(),200)
+    assert.match(response.headers()['cache-control'],/no-store/)
+    const data=await response.json()
+    assert.equal(data.sha,expected)
+    assert.deepEqual(data.map,map)
+    await page.waitForFunction(()=>document.querySelector('#date').textContent.startsWith('Updated') &&
+      !document.querySelector('#refresh').disabled && document.querySelector('output').textContent.includes('pending'))
+    await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r()))))
+    console.log(data.sha,Math.round(performance.now()-start),'ms to rendered view')
+  }
+  if(site) await checkLive(()=>page.goto(site))
+  else await page.goto('https://test/')
   await page.waitForSelector('output:not(:empty)')
   await page.waitForFunction(()=>document.querySelector('output').textContent.includes('pending'))
   const hash=()=>page.evaluate(()=>document.querySelector('canvas').toDataURL())
   const settle=()=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r()))))
   const click=async id=>{await page.click('#'+id);await settle()}
+  assert(await page.isChecked('#walk'))
+  await page.click('summary')
   for(const id of ['start','latest','exits','uncertain','walk','coords','legend']){
     const before=await hash()
     await click(id)
@@ -38,7 +58,6 @@ async function run(browser,mobile){
     await click(id)
     assert.equal((await hash())===before,true,id)
   }
-  await click('walk')
   await page.click('summary')
   const original=await hash()
   if(mobile){
@@ -72,10 +91,19 @@ async function run(browser,mobile){
   await click('plus')
   const zoom=await hash()
   assert(zoom!==original)
-  await click('refresh')
+  if(site) await checkLive(()=>page.click('#refresh'))
+  else await click('refresh')
   assert(zoom===await hash())
   await click('minus')
   await click('fit')
+  if(site) {
+    await checkLive(()=>page.reload())
+    assert(original===await hash())
+    assert.deepEqual(errors,[])
+    console.log(mobile?'Live touch passed':'Live desktop passed')
+    await page.close()
+    return
+  }
   png=await page.evaluate(()=>{
     const c=document.createElement('canvas')
     c.width=c.height=2

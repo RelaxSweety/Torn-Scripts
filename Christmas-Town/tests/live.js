@@ -1,9 +1,22 @@
 import worker from '../src/worker.js'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
-const start=performance.now()
-const response=await worker.fetch(new Request('https://local/map.json'),{})
-const result=await response.json()
-console.log(response.status,result.sha,Math.round(performance.now()-start),'ms')
-assert.equal(response.status,200)
-assert.deepEqual(result.map,JSON.parse(readFileSync('data/map.json')))
+import {execFileSync} from 'node:child_process'
+
+const site=process.env.LIVE_SITE
+const expected=execFileSync('git',['log','-1','--format=%H','--','data/map.json'],{encoding:'utf8'}).trim()
+async function get(path) {
+  const start=performance.now()
+  const request=new Request(new URL(path,site || 'https://local'),{cache:'no-store'})
+  const response=site?await fetch(request,{redirect:'error'}):await worker.fetch(request,{})
+  assert.equal(response.status,200)
+  assert.match(response.headers.get('cache-control')||'',/no-store/)
+  const result=await response.json()
+  console.log(site?'Public':'Local',path,result.sha,Math.round(performance.now()-start),'ms')
+  assert.equal(result.sha,expected)
+  assert.equal(result.base,'https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/'+expected+'/Christmas-Town/')
+  return result
+}
+const {map,...revision}=await get('/map.json')
+assert.deepEqual(map,JSON.parse(readFileSync('data/map.json')))
+assert.deepEqual(await get('/revision'),revision)

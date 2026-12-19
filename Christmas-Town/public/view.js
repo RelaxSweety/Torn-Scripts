@@ -131,13 +131,13 @@ async function refresh() {
       const initial=!state
       state={...prepare(map,images),sha}
       if(initial) {
-        if(!complete) document.querySelector('details').open=true
+        if(!complete) $('walk').checked=true
         fit()
       }
       redraw()
     }
     $('date').textContent='Updated '+new Date(updated).toLocaleString()
-    note.textContent=missing?'Artwork pending for '+missing+' tiles. Use Layers to inspect the preliminary map.':''
+    note.textContent=missing?'Artwork pending for '+missing+' tiles. Preliminary data · see Layers.':''
   } catch {
     note.textContent=state?'Refresh failed. Displayed map may be outdated.':'Map unavailable. Try refreshing.'
   } finally {

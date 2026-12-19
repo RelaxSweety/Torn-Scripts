@@ -28,7 +28,7 @@ async function upstream(url,token) {
 async function current(env) {
   if(Date.now()<retry) throw Error('Cooling down')
   const [head]=await upstream('https://api.github.com/repos/'+repo+
-    '/commits?sha=main&path=Christmas-Town%2Fdata%2Fmap.json&per_page=1',env.GITHUB_READ_TOKEN)
+    '/commits?sha=main&path=Christmas-Town%2Fdata%2Fmap.json&per_page=1&check='+Date.now(),env.GITHUB_READ_TOKEN)
   const sha=head.sha
   if(!/^[a-f0-9]{40}$/.test(sha)) throw Error('Invalid revision')
   if(last?.sha===sha) return last
