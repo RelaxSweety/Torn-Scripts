@@ -4,6 +4,66 @@ import {validate} from '../public/schema.js'
 const kinds={Corridor:1,Wall:2,Obstacle:4,Step:8,Visit:16}
 const key=(x,y)=>y*1024+x
 
+// Learn only from repeat, whole-image sightings. Distinct placements vote once.
+// Recompute on every generation so contradictory evidence retracts inferences.
+const signals=new Set(['Stable','Approach','Resisted','Withdrawn'])
+function learn(rows,known,seen,first,earliest) {
+  const groups=new Map(),candidates=new Map()
+  for(const {x,y,width:w,height:h,kind,fingerprint:f,received} of rows) {
+    if(!signals.has(kind)||patterns[f]||f==='img-6799907980f710a7'||w*h>2||
+       x<0||x+w>1001||y>500||y-h< -500) continue
+    if(!groups.has(f)) groups.set(f,{w,h,anchors:new Map(),cells:new Set()})
+    const g=groups.get(f)
+    if(kind==='Withdrawn'||w!==g.w||h!==g.h){g.reject=true;continue}
+    const id=key(x,y)
+    if(!g.anchors.has(id)) g.anchors.set(id,new Set())
+    g.anchors.get(id).add(kind)
+    for(let i=0;i<w;i++) for(let j=0;j<h;j++) {
+      const k=key(x+i,y-j)
+      g.cells.add(k)
+      if(!candidates.has(k)) candidates.set(k,new Set())
+      candidates.get(k).add(f)
+      earliest(g.times??=new Map(),k,received)
+    }
+  }
+  const walked=k=>Boolean(seen.get(k)&24)||known.get(k)?.[5]===true
+  const floor=k=>walked(k)||(seen.get(k)&7)===1||known.get(k)?.[2]==='corridor'
+  const blocked=k=>Boolean(seen.get(k)&38)||known.get(k)?.[5]===false||
+    ['wall','obstacle'].includes(known.get(k)?.[2])||known.get(k)?.[7]==='conflict'
+  const predictions=new Map()
+  for(const g of groups.values()) {
+    if(g.reject) continue
+    const cells=[...g.cells]
+    if(cells.some(k=>candidates.get(k).size>1)) continue
+    const single=g.w*g.h===1
+    const approaches=cells.filter(k=>g.anchors.get(k)?.has('Approach')&&(seen.get(k)&8))
+    const resistance=cells.filter(k=>g.anchors.get(k)?.has('Resisted'))
+    let bit=0
+    if(single && !resistance.length && !cells.some(blocked) && !cells.some(k=>(seen.get(k)&7)===1)) {
+      // A walk confirms its own position even before the pattern generalizes.
+      if(approaches.length>=3 && cells.length>=6) bit=1
+      else for(const k of approaches) predictions.set(k,[1,g.times.get(k)])
+    } else if(!cells.some(k=>floor(k)||blocked(k))) {
+      if(single && resistance.length>=3 && cells.length>=5 &&
+         resistance.every(k=>[1,-1,1024,-1024].some(d=>walked(k+d)))) bit=4
+      if(!single && g.anchors.size>=6) {
+        // Require long, repeated, axis-aligned dividers with paths on both sides.
+        const along=g.w===2?1:1024, across=g.w===2?1024:1
+        const supported=cells.filter(k=>g.cells.has(k-along)&&g.cells.has(k+along)&&
+          floor(k-across)&&floor(k+across))
+        if(supported.length>=4 && !cells.some(k=>g.cells.has(k+across))) bit=2
+      }
+    }
+    if(bit) for(const k of cells) predictions.set(k,[bit,g.times.get(k)])
+  }
+  // Inferences never train other inferences or replace a reviewed cell.
+  for(const [k,[bit,time]] of predictions) {
+    if(known.has(k)) continue
+    seen.set(k,(seen.get(k)||0)|bit)
+    earliest(first,k,time)
+  }
+}
+
 // Derive from the full set, never the arrival order. Later conflicting evidence
 // withdraws an automatic cell without touching the reviewed GitHub document.
 export function derive(map,rows,layers={recent:[],passages:[]}) {
@@ -34,6 +94,7 @@ export function derive(map,rows,layers={recent:[],passages:[]}) {
       if(bit<=4) earliest(first,id,received)
     }
   }
+  learn(rows,known,seen,first,earliest)
   const additions=new Map(),patch=[],frontier=[]
   for(const [id,bits] of seen) {
     const old=known.get(id)

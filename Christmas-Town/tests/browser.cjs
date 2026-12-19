@@ -257,6 +257,12 @@ async function run(browser,mobile){
   await page.waitForFunction(()=>!document.querySelector('#refresh').disabled)
   await settle()
   assert.match(await page.textContent('output'),/outdated/)
+  assert(normal!==await hash()) // Saved portal viewport survives reload.
+  await click("fit")
+  assert(await page.isChecked("#portals"))
+  await page.click("summary")
+  await click("portals")
+  await page.click("summary")
   assert(normal===await hash())
   const checks=direct
   assert(checks>0)

@@ -3,7 +3,7 @@ import {publication,publishPending} from './automatic.js'
 const encode=s=>new TextEncoder().encode(s)
 const hex=b=>Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,'0')).join('')
 const bytes=s=>Uint8Array.from(atob(s),v=>v.charCodeAt(0))
-const labels=['Unclassified','Corridor','Wall','Obstacle','Floor','Water','Decoration','Entrance','Exit','Possible exit']
+const labels=['Stable','Approach','Resisted','Withdrawn','Unclassified','Corridor','Wall','Obstacle','Floor','Water','Decoration','Entrance','Exit','Possible exit']
 const coord=n=>Number.isInteger(n)&&Math.abs(n)<=100000
 function valid(row) {
   if(!Array.isArray(row)||row.length!==6) return false

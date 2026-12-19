@@ -1,3 +1,4 @@
+import {paths,shortestPath} from './route.js'
 import {published} from './source.js'
 import {validate} from './schema.js'
 const $=id=>document.getElementById(id)
@@ -7,6 +8,136 @@ const limit=(value,min,max)=>Math.max(min,Math.min(max,value))
 let selection,tap,autoFit=true
 let state,cx=0,cy=0,scale=16,w,h,ratio,frame
 const enabled=id=>$(id).checked
+
+const prefKey='labyrinth.viewer.v1'
+const toggles=[...document.querySelectorAll('.menu input[type=checkbox]')]
+const fields=[$('from'),$('to')], picks=[$('pickFrom'),$('pickTo')]
+const validPoint=p=>Array.isArray(p)&&p.length===2&&p.every(n=>Number.isSafeInteger(n)&&Math.abs(n)<=100000)
+let endpoints=[null,null],route=null,picking=null,saveTimer
+function savePrefs(){
+  if(!state) return
+  const layers=Object.fromEntries(toggles.map(t=>[t.id,t.checked]))
+  try {localStorage.setItem(prefKey,JSON.stringify({layers,endpoints,view:autoFit?null:[cx,cy,scale]}))} catch {}
+}
+function restorePrefs(){
+  try {
+    const prefs=JSON.parse(localStorage.getItem(prefKey))
+    if(!prefs) return
+    for(const t of toggles) if(typeof prefs.layers?.[t.id]==='boolean') t.checked=prefs.layers[t.id]
+    document.querySelector('aside').hidden=!enabled('legend')
+    endpoints=fields.map((f,i)=>validPoint(prefs.endpoints?.[i])?prefs.endpoints[i]:null)
+    const v=prefs.view
+    if(Array.isArray(v)&&v.length===3&&v.every(Number.isFinite)&&v[2]>=.001&&v[2]<=512){
+      ;[cx,cy,scale]=v
+      autoFit=false
+    }
+  } catch {}
+}
+function arm(i){
+  picking=i
+  picks.forEach((button,j)=>button.setAttribute('aria-pressed',String(j===i)))
+  if(i!==null) $('directions').textContent='Tap a path for the '+(i?'end':'start')+' or enter X, Y.'
+}
+function updateRoute(focus=false){
+  route=null
+  const [a,b]=endpoints
+  const message=$('directions')
+  const bad=endpoints.find(p=>p&&!state.grid.has(p.join()))
+  if(bad) message.textContent=bad.join(', ')+' is not a mapped path.'
+  else if(a&&b) {
+    route=shortestPath(state.grid,a,b)
+    const tentative=route?.some(p=>state.grid.get(p.join())[7]!=='verified')
+    message.textContent=route ? (route.length-1)+' steps · '+(tentative?'Includes preliminary paths':'Verified path') :
+      'No connected path on the current map.'
+  } else message.textContent='Tap a path or enter X, Y for each point.'
+  if(focus&&!bad&&(a||b)) {
+    const points=route||endpoints.filter(Boolean)
+    const xs=points.map(p=>p[0]),ys=points.map(p=>p[1])
+    const l=Math.min(...xs),r=Math.max(...xs),t=Math.max(...ys),d=Math.min(...ys)
+    autoFit=false
+    cx=(l+r+1)/2;cy=(t+d+1)/2
+    scale=Math.min(44,Math.max(1,w-100)/(r-l+1),Math.max(1,h-78)/(t-d+1))
+  }
+  $('routeToggle').classList.toggle('active',Boolean(a||b))
+  redraw()
+}
+function routeReady(refreshing=false){
+  if(!state) return
+  if(!refreshing || $('planner').hidden) fields.forEach((field,i)=>field.value=endpoints[i]?.join(', ')||'')
+  updateRoute()
+  if(picking!==null) arm(picking)
+}
+function applyPoints(focus=true){
+  if(!state) return
+  const points=[]
+  for(const field of fields) {
+    const value=field.value.trim()
+    if(!value){points.push(null);continue}
+    const pair=value.split(/\s*,\s*|\s+/)
+    if(pair.length!==2||!pair.every(v=>/^-?\d{1,6}$/.test(v))||!validPoint(pair.map(Number))||
+       !state.grid.has(pair.map(Number).join())) {
+      field.focus()
+      $('directions').textContent='Use X, Y on a mapped path for '+field.getAttribute('aria-label')+'.'
+      return
+    }
+    points.push(pair.map(Number))
+  }
+  selectPoints(points,focus)
+}
+function selectPoints(points,focus){
+  endpoints=points
+  selection=null
+  $('cell').textContent='Tap a tile for details'
+  arm(null)
+  fields.forEach((field,i)=>field.value=points[i]?.join(', ')||'')
+  updateRoute(focus)
+  if(points.filter(Boolean).length===1) arm(points[0]?1:0)
+  savePrefs()
+}
+function chooseCell(x,y){
+  if(picking===null) return inspect(x,y)
+  if(!state.grid.has(x+','+y)) {
+    $('directions').textContent=x+', '+y+' is not a mapped path. Try another cell.'
+    return
+  }
+  fields[picking].value=x+', '+y
+  applyPoints(false)
+}
+$('routeToggle').onclick=()=>{
+  const panel=$('planner')
+  panel.hidden=!panel.hidden
+  $('routeToggle').setAttribute('aria-expanded',String(!panel.hidden))
+  arm(null)
+  resize()
+  routeReady()
+  if(!panel.hidden && endpoints.includes(null)) arm(endpoints[0]?1:0)
+}
+picks.forEach((button,i)=>button.onclick=()=>arm(i))
+fields.forEach((field,i)=>field.onfocus=()=>arm(i))
+$('planner').onsubmit=e=>{e.preventDefault();applyPoints()}
+$('clearRoute').onclick=()=>{if(state){selectPoints([null,null],false);arm(0)}}
+
+function drawRoute(X,Y,mark){
+  if(route?.length>1){
+    ctx.save()
+    ctx.lineJoin=ctx.lineCap='round'
+    ctx.beginPath()
+    for(const [x,y] of route) ctx.lineTo(X(x+.5),Y(y+.5))
+    const size=limit(scale*.13,1.2,3)
+    ctx.strokeStyle='#063926'
+    ctx.lineWidth=(size+1.3)*ratio
+    ctx.stroke()
+    ctx.strokeStyle='#17ed78'
+    ctx.lineWidth=size*ratio
+    ctx.stroke()
+    ctx.restore()
+  }
+  endpoints.forEach((p,i)=>{
+    if(p&&state.grid.has(p.join())) mark(p,i?'B':'A',i?'#ffdb89':'#50f29f',limit(scale*.42,5,11))
+  })
+}
+restorePrefs()
+window.addEventListener('pagehide',savePrefs)
 
 function fit() {
   if(!state) return
@@ -39,7 +170,7 @@ function prepare(map,images) {
   $('newCount').textContent=added+' new'
   $('verifiedCount').textContent=(recent.size-added)+' verified'
   $('findPassage').disabled=!passages.length
-  return {map,images,rows,portals,passages,recent,bounds:[l,r,b,t]}
+  return {map,images,rows,grid:paths(map.tiles),portals,passages,recent,bounds:[l,r,b,t]}
 }
 
 function redraw() {
@@ -231,6 +362,7 @@ function draw() {
     ctx.strokeStyle='#ffbe3f';ctx.lineWidth=2*ratio
     ctx.strokeRect(X(x),Y(y+1),X(x+1)-X(x),Y(y)-Y(y+1))
   }
+  drawRoute(X,Y,mark)
   if(enabled('axes')) drawAxes(X,Y)
 }
 
@@ -239,7 +371,8 @@ const savedKey='labyrinth.confirmed.v1'
 function showBackup(map,label) {
   validate(map)
   state=prepare({...map,recent:[]},new Map())
-  fit()
+  if(autoFit) fit()
+  routeReady()
   $('date').textContent=label+' · '+map.tiles.length.toLocaleString()+' mapped cells'
 }
 async function backup() {
@@ -327,9 +460,9 @@ async function refresh(background=false) {
         if(img.naturalWidth!==img.naturalHeight) throw Error()
         images.set(file,img)
       }))
-      const initial=!state
       state={...prepare(map,images),sha,terrainRevision,layerRevision}
-      if(initial || autoFit) fit()
+      if(autoFit) fit()
+      routeReady(true)
       if(selection) inspect(...selection)
       redraw()
     }
@@ -369,6 +502,8 @@ function move(x,y,factor,dx=0,dy=0) {
   const next=limit(scale*factor,Math.min(.001,scale),512)
   cx+=(x-w/2)/scale-(x+dx-w/2)/next
   cy-=(y-h/2)/scale-(y+dy-h/2)/next
+  clearTimeout(saveTimer)
+  saveTimer=setTimeout(savePrefs,200)
   scale=next
   redraw()
 }
@@ -412,7 +547,7 @@ canvas.onlostpointercapture=canvas.onpointercancel=e=>{tap=null;pointers.delete(
 canvas.onpointerup=e=>{
   const ruler=enabled('axes') && (e.offsetX<38 || e.offsetY<25)
   if(tap && !ruler && state && pointers.size===1)
-    inspect(Math.floor(cx+(e.offsetX-w/2)/scale),Math.floor(cy-(e.offsetY-h/2)/scale))
+    chooseCell(Math.floor(cx+(e.offsetX-w/2)/scale),Math.floor(cy-(e.offsetY-h/2)/scale))
   tap=null
   pointers.delete(e.pointerId)
 }
@@ -425,6 +560,7 @@ function focusNext(points,layer) {
   cx=x+.5;cy=y+.5
   $(layer).checked=true
   menu.open=false
+  savePrefs()
   inspect(x,y)
 }
 $('goPortal').onclick=()=>focusNext(state?.portals,'portals')
@@ -434,7 +570,7 @@ document.addEventListener('pointerdown',e=>{if(!menu.contains(e.target)) menu.op
 document.addEventListener('keydown',e=>{if(e.key==='Escape') menu.open=false})
 $('plus').onclick=()=>move(w/2,h/2,1.5)
 $('minus').onclick=()=>move(w/2,h/2,1/1.5)
-$('fit').onclick=()=>{selection=null;$('cell').textContent='Tap a tile for details';fit()}
+$('fit').onclick=()=>{selection=null;$('cell').textContent='Tap a tile for details';fit();savePrefs()}
 $('full').onclick=async()=>{
   try {
     if(document.fullscreenElement) await document.exitFullscreen()
@@ -444,6 +580,8 @@ $('full').onclick=async()=>{
 $('refresh').onclick=()=>refresh()
 setInterval(()=>{if(!document.hidden) refresh(true)},30000)
 document.onchange=e=>{
+  if(!toggles.includes(e.target)) return
+  savePrefs()
   if(e.target===$('recent') && selection) inspect(...selection)
   if(e.target===$('axes') && autoFit) fit()
   document.querySelector('aside').hidden=!enabled('legend')

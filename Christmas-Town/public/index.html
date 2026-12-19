@@ -34,9 +34,16 @@
 <canvas aria-label="North-up labyrinth. Tap a cell for coordinates. Drag to pan and scroll or pinch to zoom."></canvas>
 </main>
 <footer>
+<form id="planner" hidden autocomplete="off">
+<div class="point"><button type="button" id="pickFrom">A Start</button><input id="from" maxlength="16" placeholder="X, Y" aria-label="start"></div>
+<div class="point"><button type="button" id="pickTo">B End</button><input id="to" maxlength="16" placeholder="X, Y" aria-label="end"></div>
+<button id="showRoute">Go</button>
+<span id="directions" role="status"></span><button type="button" id="clearRoute">Clear</button>
+</form>
 <div class="info"><span id="cell" aria-live="polite">Tap a tile for details</span><output role="status"></output><span>North ↑</span></div>
 <nav>
 <button id="goPortal" title="Go to the next Enter/Exit portal"><svg viewBox="0 0 24 24"><path d="M2 12h20M8 6l-6 6 6 6m8-12 6 6-6 6"/></svg>Enter/Exit</button>
+<button id="routeToggle" aria-controls="planner" aria-expanded="false">Route</button>
 <button id="fit" aria-label="Reset view">Fit map</button>
 <button id="minus" aria-label="Zoom out">−</button><button id="plus" aria-label="Zoom in">+</button>
 </nav></footer></body></html>

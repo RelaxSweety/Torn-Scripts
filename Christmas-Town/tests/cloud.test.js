@@ -87,6 +87,21 @@ test('signed evidence, duplicate retries, review, publication isolation and revo
   assert.deepEqual(await get('map.json'),expanded)
   assert.equal(await send(await signed([[x,y,wall,2,1,'Wall']])),200)
   assert.deepEqual((await get('map.json')).map,JSON.parse(raw))
+  const newFloor='img-1111222233334444'
+  const training=[]
+  for(let i=0;i<6;i++){
+    training.push([x,y+i+1,newFloor,1,1,i<3?'Approach':'Stable'])
+    if(i<3) training.push([x,y+i+1,'',1,1,'Step'])
+  }
+  // Link the sample group to the published boundary independently of the disputed cell.
+  training.push([x-1,y+1,floor,1,1,'Corridor'])
+  assert.equal(await send(await signed(training)),200)
+  await worker.scheduled({},env)
+  const learned=await get('map.json')
+  assert.equal(learned.map.tiles.filter(t=>t[0]===x&&t[1]>y).length,6)
+  assert(!JSON.stringify(learned).includes(newFloor))
+  assert.equal(await send(await signed([[x,y+1,newFloor,1,1,'Withdrawn']])),200)
+  assert.equal((await get('map.json')).map.tiles.filter(t=>t[0]===x&&t[1]>y).length,0)
   db.exec('UPDATE devices SET active=0')
   assert.equal(await send(batch),403)
   db.close()

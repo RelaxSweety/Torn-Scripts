@@ -50,3 +50,35 @@ test('replay unclassified floor, wall and obstacle evidence near 366,371',()=>{
   assert.equal(patch.find(t=>t[0]===366&&t[1]===371)[7],'verified')
   assert.deepEqual(patch.map(t=>t[2]),['wall','wall','obstacle','wall','corridor','corridor','corridor'])
 })
+
+test('learn a new floor only from distinct approach and step evidence, and retract on contradiction',()=>{
+  const map={tiles:[[0,0,'corridor',null,0,true,[],'verified']]}
+  const floor=(x,kind='Stable')=>({x,y:0,width:1,height:1,fingerprint:'img-0000000000000abc',kind})
+  const step=x=>({...floor(x,'Step'),fingerprint:''})
+  const rows=Array.from({length:6},(_,i)=>floor(i+1))
+  assert.deepEqual(derive(map,[...rows,step(1)]),[])
+  rows.push(step(1),floor(1,'Approach'),floor(2,'Approach'),step(2))
+  assert.equal(derive(map,[...rows,...rows]).length,2)
+  rows.push(floor(3,'Approach'),step(3))
+  const patch=derive(map,rows)
+  assert.equal(patch.length,6)
+  assert.deepEqual(patch.map(t=>t[7]),['verified','verified','verified','preliminary','preliminary','preliminary'])
+  assert.deepEqual(derive(map,rows.slice().reverse()),patch)
+  assert.deepEqual(derive(map,[...rows,floor(2,'Withdrawn')]),[])
+  assert.deepEqual(derive(map,[...rows,{...floor(2),width:2}]),[])
+})
+
+test('learn parallel dividers and repeatedly resisted obstacles with independent path support',()=>{
+  const map={tiles:[]},walls=[],rocks=[]
+  for(let x=0;x<12;x++){
+    for(const y of [0,2]) map.tiles.push([x,y,'corridor',null,0,true,[],'verified'])
+    if(x%2===0) walls.push({x,y:1,width:2,height:1,kind:'Stable',fingerprint:'img-1234567890abcdef'})
+    if(x<5) rocks.push({x,y:1,width:1,height:1,kind:x<3?'Resisted':'Stable',fingerprint:'img-1234567890abcdef'})
+  }
+  assert.equal(derive(map,walls).filter(t=>t[2]==='wall').length,12)
+  assert.equal(derive(map,rocks).filter(t=>t[2]==='obstacle').length,5)
+  assert.deepEqual(derive(map,rocks.slice(1)),[])
+  const visit={x:2,y:1,width:1,height:1,kind:'Visit',fingerprint:''}
+  assert.deepEqual(derive(map,[...walls,visit]),[])
+  assert.deepEqual(derive(map,[...rocks,visit]),[])
+})

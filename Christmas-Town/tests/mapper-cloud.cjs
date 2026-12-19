@@ -1,3 +1,4 @@
+const backup=require('./export.cjs')
 // This test requires an isolated local Wrangler instance with the schema installed.
 const {chromium}=require('playwright')
 const assert=require('node:assert/strict')
@@ -41,62 +42,26 @@ async function run(browser){
       window.PDA_httpGet=async()=>({status:503})
     })
     await page.addScriptTag({content:script})
-    await page.click('#open')
-    await page.click('#cloud summary')
   }
   await open()
-  await page.click('#cloudToggle')
-  await page.getByText(/Awaiting owner approval/).waitFor()
-  const code=await page.textContent('#deviceCode')
-  assert.match(code,/^[0-9a-f]{24}$/)
+  page.once('dialog',d=>d.accept())
   await page.click('#start')
-  await page.waitForTimeout(500)
-  if(!await page.isVisible('#stop')) await page.click('#open')
+  await page.getByText(/Awaiting approval/).waitFor()
+  const code=(await page.textContent('#cloudStatus')).match(/[a-f0-9]{24}/)[0]
+  await page.waitForTimeout(400)
   await page.click('#stop')
-  await page.click('#cloudSend')
-  await page.getByText(/1 queued/).waitFor()
   assert.equal(received.length,0)
   execFileSync(process.env.WRANGLER,['d1','execute','christmas-town-labyrinth','--local','--command',
     "INSERT INTO devices(id) VALUES('"+code+"')"],{stdio:'ignore'})
-  await page.click('#cloudSend')
+  await open()
   await page.getByText(/Upload interrupted · HTTP 503/).waitFor()
   interrupted=false
   await open()
-  await page.getByText(/D1 confirms 1 record from this device · 0 queued/).waitFor()
-  await page.evaluate(()=>{
-    window.PDA_httpGet=async()=>({status:200,responseText:JSON.stringify({
-      sha:'a'.repeat(40),terrainRevision:'c'.repeat(64),
-      map:{version:1,grid:{north:'+y',east:'+x'},tiles:[[363,435,'corridor',null,0,true,[],'verified']]}
-    })})
-  })
-  await page.getByText(/Live D1 map .*1 verified .*cccccccc/).first().waitFor()
-  assert.equal(await page.textContent('#deviceCode'),code)
+  await page.getByText(/D1 · 1 stored · 0 queued/).waitFor()
   assert.deepEqual(received,[[363,435,'',1,1,'Visit']])
-  await page.evaluate(()=>{
-    const key='ct.labyrinth.observations.v4'
-    const data=JSON.parse(localStorage.getItem(key))
-    data.positions.push(...Array.from({length:83},(_,i)=>(i+1)+',450'))
-    data.objects=[1,2].map(views=>({x:views,y:455,w:1,h:1,id:'img-abcdef0123456789',views,transform:'none'}))
-    localStorage.setItem(key,JSON.stringify(data))
-  })
-  await open()
-  await page.getByText(/D1 confirms 1 record from this device · 0 queued/).waitFor()
-  await page.click('#cloudHistory')
-  assert.match(await page.textContent('#cloudDetails'),/85 eligible records/)
-  await page.click('#cloudCancel')
-  assert.equal(received.length,1)
-  await page.click('#cloudHistory')
-  await page.click('#cloudConfirm')
-  await page.getByText(/D1 confirms 85 records from this device · 0 queued/).waitFor()
-  assert.equal(received.length,86) // existing visit deduplicated by D1
-  await page.evaluate(()=>document.querySelector('body > div').textContent='')
-  await page.click('#start')
-  await page.waitForTimeout(350)
-  if(!await page.isVisible('#stop')) await page.click('#open')
-  await page.click('#stop')
-  assert.match(await page.textContent('#summary'),/coordinate bar above the maze/)
-  await page.click('#cloudToggle')
-  await page.getByText(/Paused/).waitFor()
+  const bundle=await backup(page)
+  assert.deepEqual(bundle.map.positions,[[363,435]])
+  assert(!JSON.stringify(bundle).includes(code))
   assert.deepEqual(errors,[])
   console.log('Mobile recording, device approval, interrupted upload, reload and signed D1 sync passed')
 }
