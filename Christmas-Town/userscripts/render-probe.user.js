@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Christmas Town — Map rendering probe
 // @namespace    https://github.com/RelaxSweety/Torn-Scripts
-// @version      4.6.0
+// @version      4.7.0
 // @updateURL    https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
 // @downloadURL  https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
-// @description  Automatic Mapper v4.6 for the Labyrinth. Compare local observations with GitHub and export diagnostics.
+// @description  Automatic Mapper v4.7 for the Labyrinth. Compare local observations with GitHub and export diagnostics.
 // @match        https://www.torn.com/*
 // @match        https://torn.com/*
 // @run-at       document-idle
@@ -64,7 +64,7 @@
     </style>
     <div id="highlights"></div><button id="open">Mapper</button>
     <section hidden>
-      <b>Labyrinth · Automatic Mapper v4.6</b>
+      <b>Labyrinth · Automatic Mapper v4.7</b>
       <p id="status" role="status">Only start inside the Labyrinth. Observations stay on this device.</p>
       <button id="start">Start recording</button><button id="stop" disabled>Stop recording</button>
       <button id="hide">Minimize</button>
@@ -92,6 +92,8 @@
       <details id="preview"><summary>Local graphics preview · North ↑</summary>
         <canvas id="art" width="960" height="780"></canvas><p id="artStatus"></p>
         <label><input id="autoArt" type="checkbox" checked> Show inferred floors in translucent grass</label>
+        <label><input id="walkArt" type="checkbox"> Show walkability evidence</label>
+        <small>Teal outlines mark cardinal step endpoints. Blue outlines mark other aligned visits.</small>
         <label><input id="artReview" type="checkbox"> Outline unclassified and disputed anchors</label>
         <small>Original symbols at observed anchors. Amber outlines indicate review. Unexplored areas stay dark. Temporary and moving graphics are hidden.</small>
       </details>
@@ -126,6 +128,8 @@
       </details>
       <details id="publication"><summary>Publication review</summary>
         <p id="ready"></p>
+        <button id="evidenceFile">Export movement and graphics review</button>
+        <small>Private evidence only. Diagonal transitions do not establish the route between endpoints.</small>
         <select id="issue" aria-label="Coordinates needing review"></select>
         <button id="inspectIssue">Inspect layers</button>
         <p id="reasons"></p>
@@ -587,6 +591,9 @@
     const result={x,y,id,w,h,transform}
     if (typeof o.variant==='string' && o.variant.startsWith(id+':') && /^img-[0-9a-f]{16}:\d+x\d+:(unknown|[0-9.,]{1,80})$/.test(o.variant)) result.variant=o.variant
     if (Number.isSafeInteger(o.views) && o.views>0) result.views=o.views
+    for (const field of ['beforeArrival','coVisible','relocated']) if (o[field]===true) result[field]=true
+    if (Array.isArray(o.stackIds) && o.stackIds.length<=32 && o.stackIds.every(validId))
+      result.stackIds=o.stackIds
     if (o.changed===true) result.changed=true
     if (o.ambiguous===true) result.ambiguous=true
     if (o.override!==undefined) {
@@ -632,6 +639,7 @@
     for (const o of items) {
       const key=objectKey(o),existing=objects.get(key)
       if (!existing) { objects.set(key,o); continue }
+      for (const field of ['beforeArrival','coVisible','relocated','stackIds']) if (o[field] && !existing[field]) existing[field]=o[field]
       if (o.changed) existing.changed=true
       if (o.ambiguous || (existing.variant && o.variant && existing.variant!==o.variant)) existing.ambiguous=true
       if (o.variant && !existing.variant) existing.variant=o.variant
@@ -665,9 +673,24 @@
       const data=JSON.parse(await file.text())
       const parsed=data.format==='ct-render-probe/3'?replay(data):
         parseObservations(data.format==='ct-labyrinth-bundle/1'?data.map:data)
+      // Enrich a bundle only with independently rechecked observations already in its map.
+      let replayed=null
+      if (data.format==='ct-labyrinth-bundle/1' && data.diagnostics?.samples?.some(
+          sample=>['aligned','recovered'].includes(sample.mapping?.state))) {
+        replayed=replay(data.diagnostics)
+        const index=new Map(parsed.items.map(o=>[objectKey(o),o]))
+        for (const o of replayed.items) {
+          const existing=index.get(objectKey(o))
+          if (!existing) continue
+          for (const field of ['beforeArrival','coVisible','relocated','stackIds']) if (o[field] && !existing[field]) existing[field]=o[field]
+        }
+        const knownPoints=new Set(parsed.points)
+        for (const key of replayed.walks) if (knownPoints.has(key)) parsed.walks.push(key)
+      }
       if (recording) return
       const a=positions.size,b=objects.size
       mergeObservations(parsed)
+      importedMotion=replayed?.motion || parsed.motion || null
       baseline=known()
       persist()
       $('importStatus').textContent='Added '+(positions.size-a)+' positions and '+(objects.size-b)+' objects. '+storageWarning
@@ -848,6 +871,46 @@
     return {center,cols,rows,sightings,nodeKeys}
   }
 
+  let importedMotion=null
+  const newTrail=()=>({seenAway:new Set(),arrived:new Set(),series:null})
+  const newMotion=()=>({diagonals:[],jumps:[],turns:[],steps:0})
+  function classifyMove(stats,previous,center,at,mode) {
+    const delta=center.map((n,i)=>n-previous.center[i])
+    const [dx,dy]=delta.map(Math.abs)
+    if (!dx && !dy) return previous.direction
+    const event={from:previous.center,to:center,elapsedMs:at,mode}
+    if (dx+dy===1) stats.steps++
+    else if (dx===1 && dy===1) stats.diagonals.push(event)
+    else { stats.jumps.push(event); return null }
+    if (previous.direction && keyOf(previous.direction)!==keyOf(delta))
+      stats.turns.push({at:previous.center,elapsedMs:at,from:previous.direction,to:delta,mode})
+    return delta
+  }
+  function annotateFrame(trail,data,frame) {
+    if (trail.series!==data.series) {
+      trail.series=data.series
+      trail.seenAway.clear()
+      trail.arrived.clear()
+    }
+    const here=keyOf(frame.center)
+    const ids=new Map()
+    for (const o of frame.sightings) {
+      const key=keyOf([o.x,o.y])
+      if (!ids.has(key)) ids.set(key,new Set())
+      ids.get(key).add(o.id)
+    }
+    for (const o of frame.sightings) {
+      const key=keyOf([o.x,o.y])
+      if (ids.get(key).size>1) {
+        o.coVisible=true
+        if (ids.get(key).size<=32) o.stackIds=[...ids.get(key)].sort()
+      }
+      if (trail.arrived.has(key)) continue
+      if (key!==here) trail.seenAway.add(objectKey(o))
+      else if (trail.seenAway.has(objectKey(o))) o.beforeArrival=true
+    }
+    trail.arrived.add(here)
+  }
   function compareViews(data,frame,prior,index,onChange) {
     const {center,sightings}=frame
     const here=keyOf(center)
@@ -866,7 +929,7 @@
           const edge=o.x===left || o.x+o.w===left+frame.cols || o.y===top || o.y-o.h===top-frame.rows
           if (edge && !match) continue
           o.changed=true
-          if (match) moved.add(objectKey(match))
+          if (match) { o.relocated=true; moved.add(objectKey(match)) }
           onChange()
         }
       }
@@ -885,7 +948,8 @@
       pending.add(keyOf(position))
       labels.add(at+'|'+keyOf(position))
     }
-    let lastFrame,prior
+    const trail=newTrail(),motion=newMotion()
+    let lastFrame,prior,direction
     for (const sample of data.samples) {
       const state=sample.mapping?.state
       if (!['aligned','recovered'].includes(state)) continue
@@ -898,6 +962,10 @@
       const frame=project(state==='aligned'?sample:{...sample,layout:{...sample.layout,readout:center}})
       if (frame.reason || keyOf(frame.center)!==key) continue
       points.add(key)
+      annotateFrame(trail,sample,frame)
+      if (lastFrame && sample.series===lastFrame.series && sample.elapsedMs>=lastFrame.elapsedMs)
+        direction=classifyMove(motion,{center:lastFrame.mapping.center,direction},center,sample.elapsedMs,sample.mode)
+      else direction=null
       if (lastFrame && sample.series===lastFrame.series && sample.elapsedMs>=lastFrame.elapsedMs &&
           adjacent(center,lastFrame.mapping.center)) {
         walks.add(key)
@@ -909,15 +977,18 @@
         const id=objectKey(o),old=byKey.get(id)
         if (!old) byKey.set(id,{...cleanObject(o),views:1})
         else {
+          if (o.beforeArrival) old.beforeArrival=true
+          if (o.coVisible) old.coVisible=true
+          if (o.stackIds && !old.stackIds) old.stackIds=o.stackIds
           if (old.variant!==o.variant) old.ambiguous=true
           if (landed) old.views++
         }
-        if (moved.has(id)) byKey.get(id).changed=true
+        if (moved.has(id)) Object.assign(byKey.get(id),{changed:true,relocated:true})
       }
       lastFrame=sample
     }
     if (!points.size) throw Error()
-    return {points,walks,items:byKey.values(),pendingPoints:pending,tags:[],attempts:[]}
+    return {motion,points,walks,items:byKey.values(),pendingPoints:pending,tags:[],attempts:[]}
   }
   const adjacent=(a,b)=>Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1])===1
 
@@ -925,12 +996,16 @@
     synced=!frame.reason
     if (!synced) {
       attempt=null
+      resetHoldClock()
       session.held++
       data.mapping={state:frame.reason,center:frame.center}
       return
     }
     const {center,sightings}=frame
+    annotateFrame(liveTrail,data,frame)
+    let direction
     if (previous && previous.series===data.series) {
+      direction=classifyMove(session.motion,previous,center,data.elapsedMs,data.mode)
       const distance=center.reduce((n,v,i)=>n+Math.abs(v-previous.center[i]),0)
       if (distance===1) {
         stepped.add(keyOf(previous.center))
@@ -941,7 +1016,7 @@
     }
     // A revisit counts earlier observations in this recording as prior coverage.
     if (!previous || previous.series!==data.series || keyOf(previous.center)!==keyOf(center)) baseline=known()
-    previous={series:data.series,center,at:data.elapsedMs}
+    previous={series:data.series,center,at:data.elapsedMs,direction}
     current={center,cols:frame.cols,rows:frame.rows}
     const before=positions.size+objects.size
     const here=keyOf(center)
@@ -960,11 +1035,16 @@
     for (const o of sightings) {
       const key=objectKey(o)
       if (moved.has(key)) {
-        o.changed=true
-        if (objects.has(key)) objects.get(key).changed=true
+        o.changed=o.relocated=true
+        if (objects.has(key)) Object.assign(objects.get(key),{changed:true,relocated:true})
       }
       if (objects.has(key)) {
         const old=objects.get(key)
+        for (const field of ['coVisible','beforeArrival','stackIds']) if (o[field] && !old[field]) {
+          old[field]=o[field]
+          cachedReview=null
+          scheduleWrite()
+        }
         if (landed || !old.views) { old.views=(old.views||0)+1; scheduleWrite() }
         if (old.variant && o.variant && old.variant!==o.variant) {
           old.ambiguous=true
@@ -999,7 +1079,7 @@
     if (cachedReview && cachedReview.size===objects.size && cachedReview.visits===positions.size &&
         cachedReview.index===published && cachedReview.rev===revision) return cachedReview
     const permanent=[], issues=new Map(), groups=new Map(), candidates=[]
-    const shared=new Map(),variants=new Map()
+    const shared=new Map(),variants=new Map(),layers=[]
     for (const o of objects.values()) if (o.variant) {
       if (!variants.has(o.id)) variants.set(o.id,new Set())
       variants.get(o.id).add(o.variant)
@@ -1021,7 +1101,8 @@
       if (!o.override && variants.get(o.id)?.size>1)
         flag(key,'Multiple crops for this ID · confirm placement individually')
       if (uncertain(o)) flag(key,evidence(o)+' · inspect before publishing')
-      shared.set(key,(shared.get(key)||0)+1)
+      if (!shared.has(key)) shared.set(key,[])
+      shared.get(key).push(o)
       if (kind===kinds[0]) { unknown++; continue }
       permanent.push({...o,kind})
       if (published?.get(key)?.status==='conflict') flag(key,'Published conflict')
@@ -1041,7 +1122,14 @@
       if (cell && ((cell.walk===true && blocked(terrain)) || (cell.walk===false && terrain==='corridor')))
         flag(key,'Local terrain contradicts published walkability')
     }
-    for (const [key,n] of shared) if (n>1) flag(key,'Multiple graphics at one anchor · inspect layers')
+    for (const [key,stack] of shared) if (stack.length>1) {
+      const ids=stack.map(o=>o.id)
+      const together=new Set(ids).size===stack.length && stack.every(o=>!uncertain(o) &&
+        o.stackIds && ids.every(id=>o.stackIds.includes(id)))
+      const unresolved=stack.some(o=>classification(o)===kinds[0])
+      if (together) layers.push(parseKey(key))
+      if (!together || (unresolved && groups.has(key))) flag(key,'Multiple graphics at one anchor · inspect layers')
+    }
     for (const [key,types] of groups) {
       if (types.size>1) flag(key,'Conflicting local terrain labels')
       if (!revision || !published || issues.has(key) || published.has(key)) continue
@@ -1050,12 +1138,18 @@
         terrain==='possibleExit'?'uncertain':'preliminary'])
     }
     cachedReview={size:objects.size,visits:positions.size,index:published,rev:revision,
-      permanent,unknown,transient,issues,candidates}
+      permanent,unknown,transient,issues,candidates,layers}
     return cachedReview
   }
 
   // Derive the library from deduplicated local evidence, including older backups.
   // Suggestions never enter labelsById or the terrain proposal path without review.
+  function reliability(o) {
+    if (o.ambiguous || o.relocated) return 0
+    const key=keyOf([o.x,o.y])
+    return Math.max(0,Math.min(95,20+Math.min(30,(o.views||0)*5)+(o.beforeArrival?20:0)+
+      (positions.has(key)?10:0)+(stepped.has(key)?15:0)-(o.changed?35:0)))
+  }
   function inferLibrary() {
     const groups=new Map(),occupied=new Map()
     let footprintBudget=500000
@@ -1074,7 +1168,8 @@
     library=new Map()
     for (const [id,placements] of groups) {
       const variants=new Set(),anchors=new Set(),votes=new Set(),walks=new Set(),barriers=new Set()
-      let changes=0,stable=0,conflict=false,blockedReference=false
+      let changes=0,stable=0,conflict=false,blockedReference=false,prior=0,layered=0,relocated=0
+      const visits=new Set(),traversed=new Set()
       for (const o of placements) {
         const key=keyOf([o.x,o.y])
         if (o.variant) variants.add(o.variant)
@@ -1082,6 +1177,13 @@
         if (published?.get(key)?.walk===false || published?.get(key)?.status==='conflict') blockedReference=true
         if (anchors.has(key)) continue
         anchors.add(key)
+        if (o.coVisible) layered++
+        if (o.relocated) relocated++
+        if (!uncertain(o) && !temporary(o) && positions.has(key)) {
+          visits.add(key)
+          if (stepped.has(key)) traversed.add(key)
+          if (o.beforeArrival) prior++
+        }
         if (o.changed) changes++
         else if (o.views>=2) stable++
         if (occupied.get(key)!==1 || uncertain(o) || temporary(o)) continue
@@ -1091,12 +1193,18 @@
       }
       let suggestion=null,score=0
       if (!conflict && variants.size<=1) {
-        if (changes>=2 && changes*2>=anchors.size && !stable) {
+        const noise=changes/anchors.size
+        if (changes>=2 && changes*2>=anchors.size && !stable && !prior) {
           suggestion='Temporary'
           score=Math.min(85,45+changes*8)
-        } else if (footprintBudget>=0 && !blockedReference && !changes && !barriers.size && votes.size>=3) {
+        } else if (footprintBudget>=0 && !blockedReference && noise<=0.25 && !relocated &&
+                   !barriers.size && (votes.size>=3 || (votes.size>=2 && prior>=4 && traversed.size>=4))) {
           suggestion='Floor'
-          score=Math.min(95,40+Math.min(30,votes.size*5)+Math.min(20,walks.size*5)+Math.min(5,stable))
+          score=Math.round(Math.min(95,35+Math.min(30,votes.size*5)+Math.min(15,traversed.size*3)+
+            Math.min(10,prior*2)+Math.min(10,stable))-noise*60)
+        } else if (!votes.size && layered>=3 && prior>=3 && stable>=3 && noise<=0.3 && !relocated) {
+          suggestion='Environmental layer'
+          score=Math.round(Math.min(85,35+Math.min(30,prior*4)+Math.min(20,stable))-noise*50)
         } else if (footprintBudget>=0 && !changes && !votes.size && barriers.size>=2 &&
                    ![...anchors].some(k=>positions.has(k)||coordinateOnly.has(k))) {
           suggestion='Possible barrier'
@@ -1104,6 +1212,7 @@
         }
       }
       library.set(id,{id,confirmed:labelsById.get(id)||null,suggestion,score,anchors:anchors.size,
+        visited:visits.size,stepAnchors:traversed.size,beforeArrival:prior,layered,relocated,
         soloVisits:votes.size,walked:walks.size,changes,stable,barrierAnchors:barriers.size,
         mixed:conflict || variants.size>1})
     }
@@ -1112,11 +1221,35 @@
     return (stalled.get(key)||0)>=2 && !positions.has(key) && !coordinateOnly.has(key) &&
       published?.get(key)?.walk!==true
   }
+  function evidenceReview() {
+    const {issues,layers}=reviewData()
+    const walkability=[],barriers=[],environment=[]
+    for (const key of positions) {
+      const cell=published?.get(key)
+      if (revision && cell?.walk===true && cell.status!=='conflict') continue
+      const reasons=[...(issues.get(key)||[])]
+      const conflict=cell?.walk===false || cell?.status==='conflict' ||
+        reasons.some(r=>r.includes('blocked locally') || r.includes('Conflicting local'))
+      walkability.push({at:parseKey(key),basis:stepped.has(key)?'cardinal step':'aligned visit',
+        status:conflict?'resolve conflict':!revision?'check reference':stepped.has(key)?'review walkability':'review visit',
+        graphicReview:reasons})
+    }
+    for (const [key,n] of stalled) if (possibleBarrier(key)) barriers.push({at:parseKey(key),attempts:n})
+    for (const hint of library.values()) {
+      if (!hint.suggestion || hint.confirmed) continue
+      if (hint.suggestion==='Possible barrier') barriers.push({fingerprint:hint})
+      else if (hint.suggestion!=='Temporary') environment.push(hint)
+    }
+    return {format:'ct-labyrinth-evidence/1',status:'private review only',baseRevision:revision,
+      motion:session?.motion||importedMotion,walkability,barriers,environment,layeredAnchors:layers}
+  }
+  $('evidenceFile').onclick=()=>download('labyrinth-evidence.json',JSON.stringify(evidenceReview(),null,2))
   function readiness() {
     const {issues,candidates,permanent,unknown,transient}=reviewData()
     return {reference:sync.state,baseRevision:revision,proposed:candidates.length,
       permanent:permanent.length,unclassified:unknown,temporary:transient,reviewCoordinates:issues.size,
-      pending:coordinateOnly.size,walked:stepped.size,
+      pending:coordinateOnly.size,walked:stepped.size,alignedVisits:positions.size,
+      coVisibleStacks:reviewData().layers.length,
       possibleBarriers:[...stalled.keys()].filter(possibleBarrier).map(parseKey),
       inferred:[...library.values()].filter(h=>h.suggestion && !h.confirmed).length}
   }
@@ -1138,9 +1271,10 @@
     const hint=library.get($('asset').value)
     $('inference').textContent=hint?[(hint.suggestion?hint.suggestion+' · '+hint.score+'/100':
       hint.mixed?'Mixed evidence or multi-cell footprint':'Insufficient evidence'),
-      hint.soloVisits+' solo visits · '+hint.walked+' walked · '+hint.changes+' changed · '+
-      hint.barrierAnchors+' possible barriers'].join('\n'):''
-    $('confirmHint').disabled=recording || !hint || !['Floor','Temporary'].includes(hint.suggestion) || !!hint.confirmed
+      hint.soloVisits+' solo visits · '+hint.stepAnchors+' step anchors · '+hint.beforeArrival+' seen before arrival · '+hint.changes+' changed · '+
+      hint.barrierAnchors+' possible barriers',
+      ...(hint.changes && hint.suggestion==='Floor'?['Changed placements need individual review.']:[])].join('\n'):''
+    $('confirmHint').disabled=recording || !hint || !['Floor','Temporary'].includes(hint.suggestion) || !!hint.confirmed || (hint.suggestion==='Floor' && hint.changes>0)
   }
   $('confirmHint').onclick=()=>{
     const hint=library.get($('asset').value)
@@ -1172,6 +1306,7 @@
     $('readyFile').disabled=!revision || !candidates.length
     $('ready').textContent=[permanent.length+' permanent · '+transient+' temporary · '+unknown+' unclassified',
       issues.size+' coordinates to review · '+candidates.length+' proposed additions',
+      reviewData().layers.length+' co-visible stacks · '+positions.size+' aligned visits',
       stepped.size+' walked · '+coordinateOnly.size+' pending · '+readiness().possibleBarriers.length+' possible barriers',
       revision?'Base '+revision.slice(0,8):'Check GitHub to enable terrain suggestions.'].join('\n')
     const selected=$('issue').value
@@ -1435,7 +1570,7 @@
     $('placementInfo').textContent=[classification(o)+' · '+(temporary(o)?'temporary':classification(o)===kinds[0]?'needs classification':'permanent'),
       'NW '+o.x+','+o.y+' → SE '+(o.x+o.w-1)+','+(o.y-o.h+1)+' · '+o.w+'×'+o.h,
       o.natural?'Original '+o.natural.join('×')+' px':'Original dimensions unknown',
-      evidence(o)+' · '+(o.views||0)+' recorded views',
+      evidence(o)+' · '+(o.views||0)+' recorded views · reliability '+reliability(o)+'/100',
       'Transform · '+o.transform].join('\n')
     // Limit button count for unusually large imported footprints.
     const w=Math.min(16,o.w),h=Math.min(16,o.h)
@@ -1640,7 +1775,7 @@
       c && 'Unverified '+(published?stats.cells-stats.verified:'?')+' · Review '+(published?stats.review:stats.review+' local')+
         ' · Unseen '+stats.unseen,
       objects.size+' objects · '+new Set([...objects.values()].map(o=>o.id)).size+' asset IDs',
-      session && session.newObjects+' new objects · '+session.recovered+' recovered · '+session.held+' held frames · '+session.gaps.length+' gaps',
+      session && session.newObjects+' new objects · '+session.recovered+' recovered · '+session.held+' held frames · '+session.motion.diagonals.length+' diagonal transitions · '+session.motion.jumps.length+' larger jumps',
       coordinateOnly.size+' coordinate-only · awaiting aligned revisit',sourceStatus,storageWarning
     ].filter(Boolean).join('\n')
     $('coverage').textContent=c?c.lines.join('\n'):'No synchronized position yet'
@@ -1665,7 +1800,7 @@
     const groups=new Map()
     for (const o of objects.values()) {
       if (!groups.has(o.id)) groups.set(o.id,[])
-      groups.get(o.id).push({...o,kind:classification(o),genericTile:tileName(o),evidence:evidence(o)})
+      groups.get(o.id).push({...o,kind:classification(o),genericTile:tileName(o),reliability:reliability(o),evidence:evidence(o)})
     }
     return JSON.stringify({format:'ct-labyrinth-assets/1',status:'local identification only',
       assets:[...groups].map(([id,placements])=>({id,inference:library.get(id),default:labelsById.get(id)||kinds[0],
@@ -1694,7 +1829,7 @@
   function combinedReport() {
     inferLibrary()
     // Append compact diagnostic samples directly to avoid inflating them into a second object graph.
-    const fields={format:'ct-labyrinth-bundle/1',version:'4.6.0',readiness:readiness()}
+    const fields={format:'ct-labyrinth-bundle/1',version:'4.7.0',readiness:readiness(),evidence:evidenceReview()}
     return JSON.stringify(fields).slice(0,-1)+',"map":'+localReport()+',"catalogue":'+assetReport()+
       ',"publication":'+publicationReport()+',"unresolved":'+unresolvedReport()+
       ',"diagnostics":'+(samples.length?report():'null')+'}'
@@ -1718,6 +1853,11 @@
     for (const o of list) {
       west=Math.min(west,o.x);east=Math.max(east,o.x+o.w)
       north=Math.max(north,o.y);south=Math.min(south,o.y-o.h)
+    }
+    const visits=$('walkArt').checked?[...positions].map(parseKey):[]
+    for (const [x,y] of visits) {
+      west=Math.min(west,x);east=Math.max(east,x+1)
+      north=Math.max(north,y);south=Math.min(south,y-1)
     }
     const span=Math.min(96,canvas.width/(east-west),canvas.height/(north-south))
     const pitch=span>=12?12*Math.floor(span/12):span
@@ -1747,10 +1887,16 @@
       ctx.lineWidth=Math.min(3,pitch/6)
       for (const [x,y] of outline) ctx.strokeRect(x+pitch/12,y+pitch/12,pitch*5/6,pitch*5/6)
     }
+    for (const [x,y] of visits) {
+      ctx.lineWidth=Math.min(4,pitch/7)
+      ctx.strokeStyle=stepped.has(keyOf([x,y]))?'#44f5c4':'#70b7ff'
+      ctx.strokeRect(canvas.width/2+(x-(west+east)/2+.15)*pitch,
+        canvas.height/2+((north+south)/2-y+.15)*pitch,pitch*.7,pitch*.7)
+    }
     $('artStatus').textContent=drawn+' of '+list.length+' eligible placements drawn. '+
       (recording?'Stop to refresh. ': '')+(drawn?'':'Assign labels in Asset catalogue to see original tiles.')
   }
-  $('autoArt').onchange=$('artReview').onchange=renderArt
+  $('walkArt').onchange=$('autoArt').onchange=$('artReview').onchange=renderArt
   $('preview').ontoggle=()=>{ if ($('preview').open) renderArt() }
   function download(filename,content) {
     const link=document.createElement('a')
@@ -1768,6 +1914,7 @@
     if (recording || !confirm('Erase all local Labyrinth observations on this site? Recording diagnostics will remain.')) return
     try {
       localStorage.removeItem(storageKey)
+      importedMotion=null
       stepped.clear()
       stalled.clear()
       labelsById.clear()
@@ -1812,12 +1959,21 @@
   }
 
   // A direction can support a no-motion hint only. Never infer a successful step from input.
-  let attempt=null
+  let attempt=null,heldIntent=null
+  function trackIntent(id,delta) {
+    if (heldIntent && keyOf(heldIntent.delta)!==keyOf(delta))
+      metrics.intentChanges.push({at:elapsed(),from:heldIntent.delta,to:delta})
+    heldIntent={id,delta,since:elapsed()}
+  }
+  function resetHoldClock() {
+    if (heldIntent) heldIntent.since=elapsed()
+  }
   function targetDelta(event) {
     const r=view.getBoundingClientRect()
     const dx=Math.round(((event.clientX-r.left)/r.width-.5)*current.cols)
     const dy=Math.round((.5-(event.clientY-r.top)/r.height)*current.rows)
-    return Math.abs(dx)+Math.abs(dy)===1?[dx,dy]:null
+    if (event.clientX<r.left || event.clientX>=r.right || event.clientY<r.top || event.clientY>=r.bottom) return null
+    return (dx===0)!==(dy===0)?[Math.sign(dx),Math.sign(dy)]:null
   }
   function settleAttempt() {
     const a=attempt
@@ -1827,13 +1983,14 @@
     attempt=null
     if (positions.has(a.target) || coordinateOnly.has(a.target)) return
     cachedReview=null
+    metrics.noMotion.push({at:elapsed(),origin:parseKey(a.origin),target:parseKey(a.target),kind:a.kind})
     stalled.set(a.target,(stalled.get(a.target)||0)+1)
     scheduleWrite()
     updatePanel()
   }
   const HOLD=350, TAIL=1250, WINDOW=3000
   const presses=new Map()
-  let priorView,revisitKeys,metrics,raf=0,until=0,writeTimer=0,labelNode=null,labelChanged=false
+  let liveTrail,priorView,revisitKeys,metrics,raf=0,until=0,writeTimer=0,labelNode=null,labelChanged=false
   let labels=[],waiting=[],priorLabel=null,priorOffset=null,gridPoint=null,motion=null
   let lastInput=null,lastGraphic=null,settleTimer=0,passedPoint=null
   const elapsed=()=>Math.round(performance.now()-started)
@@ -1867,12 +2024,18 @@
     if (!recording || !view || presses.has(id)) return
     const at=elapsed()
     const entry={type,at,rapid:lastInput!==null && at-lastInput<HOLD}
-    attempt=null
+    attempt=heldIntent=null
     if (!presses.size && !entry.rapid && synced && current && !motion && event.isTrusted &&
         !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
       const delta=type==='keyboard'?({ArrowUp:[0,1],KeyW:[0,1],ArrowDown:[0,-1],KeyS:[0,-1],
         ArrowLeft:[-1,0],KeyA:[-1,0],ArrowRight:[1,0],KeyD:[1,0]})[id]:targetDelta(event)
-      if (delta) attempt={id,series,origin:keyOf(current.center),target:keyOf(current.center.map((n,i)=>n+delta[i]))}
+      if (delta) {
+        trackIntent(id,delta)
+        const r=view.getBoundingClientRect()
+        const near=type==='keyboard' || (Math.abs((event.clientX-r.left)/r.width-.5)*current.cols<1.5 &&
+          Math.abs((event.clientY-r.top)/r.height-.5)*current.rows<1.5)
+        if (near) attempt={id,series,kind:'tap',origin:keyOf(current.center),target:keyOf(current.center.map((n,i)=>n+delta[i]))}
+      }
     }
     lastInput=at
     presses.set(id,entry)
@@ -1887,6 +2050,13 @@
     entry.kind=entry.durationMs>=HOLD?'hold':'tap'
     entry.cancelled=cancelled
     if (cancelled || attempt?.id!==id || entry.kind!=='tap') attempt=null
+    // One independent vote per release, and only after a stationary tail in a known direction.
+    if (!cancelled && entry.kind==='hold' && heldIntent?.id===id && synced && current &&
+        !motion && elapsed()-heldIntent.since>=TAIL && priorLabel===keyOf(current.center)) {
+      attempt={id,series,kind:'hold',origin:keyOf(current.center),
+        target:keyOf(current.center.map((n,i)=>n+heldIntent.delta[i]))}
+    }
+    heldIntent=null
     if (recording) {
       boost()
       clearTimeout(settleTimer)
@@ -1896,7 +2066,7 @@
     }
   }
   function cancelInputs() {
-    attempt=null
+    attempt=heldIntent=null
     for (const id of presses.keys()) endInput(id,true)
   }
   const passive={capture:true,passive:true}
@@ -1906,9 +2076,13 @@
     beginInput(e.pointerId,['mouse','touch','pen'].includes(e.pointerType)?e.pointerType:'pointer',e)
   },passive)
   document.addEventListener('pointermove',e=>{
-    if (attempt?.id!==e.pointerId || !current || !view) return
+    if (heldIntent?.id!==e.pointerId || !current || !view || !presses.has(e.pointerId)) return
     const delta=targetDelta(e)
-    if (!delta || keyOf(current.center.map((n,i)=>n+delta[i]))!==attempt.target) attempt=null
+    if (!delta) { attempt=heldIntent=null; return }
+    if (keyOf(delta)!==keyOf(heldIntent.delta)) {
+      attempt=null
+      trackIntent(e.pointerId,delta)
+    }
   },passive)
   document.addEventListener('pointerup',e=>endInput(e.pointerId),passive)
   document.addEventListener('pointercancel',e=>endInput(e.pointerId,true),passive)
@@ -1943,6 +2117,7 @@
   function noteLabel(pair) {
     if (!pair || keyOf(pair)===priorLabel) return
     attempt=null
+    resetHoldClock()
     priorLabel=keyOf(pair)
     const at=elapsed()
     labels.push({key:priorLabel,at})
@@ -1961,7 +2136,7 @@
     motion=null
   }
   function resetTracking() {
-    attempt=null
+    attempt=heldIntent=null
     closeMotion()
     labels=[]
     waiting=[]
@@ -1977,6 +2152,7 @@
     const changed=priorOffset && keyOf(offset)!==keyOf(priorOffset)
     if (changed) {
       attempt=null
+      resetHoldClock()
       clearHighlight()
       boost(450)
       if (!motion) motion={at,last:at,mode:mode(),afterInputMs:lastInput===null?null:at-lastInput}
@@ -2034,13 +2210,19 @@
       }
     }
     if (!frame.reason) {
+      const duplicate=canMatch && keyOf(previous.center)===keyOf(frame.center)
+      const since=previous?.at
       observe(data,frame)
-      labels=[]
+      if (duplicate) {
+        // Preserve leading labels for the next landing, without reusing the current label.
+        labels=labels.filter(l=>l.key!==keyOf(frame.center) && l.at>=since)
+        previous.at=since
+      } else labels=[]
       waiting=[]
     } else if (canMatch && frame.reason==='Waiting for coordinate agreement' && !data.truncated &&
                keyOf(frame.center)!==keyOf(previous.center)) {
       const key=keyOf(frame.center)
-      const label=labels.find(l=>l.key===key && l.at>=previous.at)
+      const label=labels.find(l=>l.key===key && l.at>=previous.at && now-l.at<=WINDOW)
       if (label) {
         acceptRecovered(data,frame.center,label)
         labels=labels.slice(labels.indexOf(label)+1)
@@ -2138,6 +2320,9 @@
     const mismatch=priorLabel && priorLabel!==keyOf(boardCenter(Math.round(r.width/pitch),Math.round(r.height/pitch),offset,pitch))
     if (!force && last && !crossing) {
       if (fractional && motion && now-started-motion.last<180) return
+      // Keep watching the label and offset at frame rate. Avoid repeating identical DOM scans.
+      if (mismatch && !dirty && !labelChanged && keyOf(offset)===keyOf(last.layout.offset) &&
+          now-lastCheck<240) { metrics.skippedScans++; return }
       if (!labelChanged && now-lastCheck<(mismatch?45:dirty?90:synced?600:180)) return
     }
     labelChanged=false
@@ -2209,8 +2394,9 @@
     synced=false
     priorView=null
     revisitKeys=new Set(coordinateOnly)
-    session={revisited:[],accepted:0,held:0,recovered:0,newObjects:0,gaps:[]}
-    metrics={fastChecks:0,version:'4.6.0',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
+    liveTrail=newTrail()
+    session={motion:newMotion(),revisited:[],accepted:0,held:0,recovered:0,newObjects:0,gaps:[]}
+    metrics={intentChanges:[],noMotion:[],skippedScans:0,fastChecks:0,version:'4.7.0',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
       crossings:[],passes:[],coordinateUpdates:[],graphicUpdates:[],scans:0}
     area.hidden=true
     recording=true

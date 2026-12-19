@@ -43,7 +43,28 @@ async function run(browser){
   if(process.env.MAPPER_EXPORT){
     await upload(JSON.parse(fs.readFileSync(process.env.MAPPER_EXPORT)))
     if(process.env.MAPPER_DIAGNOSTICS) await upload(JSON.parse(fs.readFileSync(process.env.MAPPER_DIAGNOSTICS)))
+    if (process.env.MAPPER_REVIEW) {
+      const sha=require('node:child_process').execFileSync('git',['log','-1','--format=%H','--','data/map.json'],{encoding:'utf8'}).trim()
+      const map=JSON.parse(fs.readFileSync('data/map.json'))
+      await page.evaluate(({sha,map})=>{
+        window.PDA_httpGet=async url=>({status:200,responseText:JSON.stringify(url.includes('api.github.com')?[{sha}]:map)})
+      },{sha,map})
+      await click('refresh')
+      await page.waitForFunction(()=>!document.querySelector('#ct-render-probe').shadowRoot.getElementById('refresh').disabled)
+      await page.click('#publication summary')
+      const [download]=await Promise.all([page.waitForEvent('download'),click('evidenceFile')])
+      const evidence=JSON.parse(fs.readFileSync(await download.path()))
+      assert.equal(evidence.baseRevision,sha)
+      assert.deepEqual(evidence,(await read()).evidence)
+      fs.writeFileSync(process.env.MAPPER_REVIEW,JSON.stringify({...evidence,referenceSource:'local Git checkout'},null,2),
+        {mode:0o600,flag:'wx'})
+    }
     const historical=await read()
+    const {motion,walkability,layeredAnchors}=historical.evidence
+    console.log('Review',walkability.length,layeredAnchors.length,historical.readiness.reviewCoordinates,
+      motion?.steps,motion?.diagonals.length,motion?.jumps.length,motion?.turns.length)
+    assert(walkability.length<=historical.map.positions.length)
+    assert.equal(historical.readiness.walked,historical.map.stepped.length)
     console.log('Historical import',historical.map.positions.length,historical.map.objects.length,
       historical.readiness.walked,hints(historical).filter(h=>h.suggestion || h.anchors>100))
     assert.deepEqual(errors,[])
@@ -70,9 +91,20 @@ async function run(browser){
     await page.locator('#view').tap({position:{x:195,y:165}})
     await page.waitForTimeout(1450)
   }
+  // A held direction contributes one vote after a stationary tail, even after a turn.
+  const box=await page.locator('#view').boundingBox()
+  await page.mouse.move(box.x+225,box.y+165)
+  await page.mouse.down()
+  await page.waitForTimeout(410)
+  await page.mouse.move(box.x+165,box.y+105)
+  await page.waitForTimeout(1400)
+  await page.mouse.up()
+  await page.waitForTimeout(1450)
   await click('open')
   await click('stop')
   const stalled=await read()
+  assert.equal(stalled.diagnostics.adaptive.intentChanges.length,1)
+  assert.equal(stalled.diagnostics.adaptive.noMotion.filter(e=>e.kind==='hold').length,1)
   assert.equal(stalled.readiness.possibleBarriers.length,2)
   assert.equal(hints(stalled).find(h=>h.id===id(3)).suggestion,'Possible barrier')
   assert.deepEqual(stalled.publication.candidateTiles,[])
@@ -117,6 +149,28 @@ async function run(browser){
   await upload(bundle.diagnostics)
   await upload(bundle)
   assert.deepEqual(hints(await read()),hints(bundle))
+  const diagonal=structuredClone(bundle.diagnostics)
+  for (const sample of diagonal.samples) if (sample.mapping.center?.[0]===364) {
+    sample.mapping.center=[364,436]
+    sample.layout.readout=[364,436]
+    sample.layout.offset[1]+=30
+  }
+  await page.evaluate(()=>localStorage.clear())
+  await load()
+  await upload(diagonal)
+  const diag=await read()
+  assert.equal(diag.evidence.motion.diagonals.length,1)
+  assert.equal(diag.evidence.motion.steps,0)
+  assert.equal(diag.readiness.walked,0)
+  assert.deepEqual(diag.map.positions,[[363,435],[364,436]])
+  const repeat={...fixture,objects:[10,11,12,13,14].map(x=>object(1,x,10,{changed:x===14,views:4})),
+    stalled:[]}
+  repeat.objects.push(object(5,33,33,{coVisible:true,stackIds:[id(5),id(6)]}),object(6,33,33,{coVisible:true,stackIds:[id(5),id(6)]}))
+  await upload(repeat)
+  const weighted=await read()
+  assert.equal(hints(weighted).find(h=>h.id===id(1)).suggestion,'Floor')
+  assert(weighted.evidence.layeredAnchors.some(([x,y])=>x===33 && y===33))
+  assert.deepEqual(weighted.publication.candidateTiles,[])
   assert.deepEqual(errors,[])
   console.log('Learning, no-motion hints, walkability, approvals, diagnostic replay and combined export passed')
 }

@@ -3,3 +3,8 @@
 .env*
 node_modules/
 __pycache__/
+
+# Private mapper review exports
+labyrinth-*-private-review.json
+labyrinth-evidence.json
+labyrinth-complete.json
