@@ -72,7 +72,7 @@ export function derive(map,rows,layers={recent:[],passages:[]}) {
     if(Number.isFinite(time) && (!times.has(id)||time<times.get(id))) times.set(id,time)
   }
   const known=new Map(map.tiles.map(t=>[key(t[0],t[1]),t]))
-  const seen=new Map()
+  const seen=new Map(),wallAnchors=new Set()
   for(const {x,y,fingerprint,width:w,height:h,kind,received} of rows) {
     if(x<0 || x+w>1001 || y>500 || y-h< -500) continue
     // The white passageway overlay at (333,409) is independent of the floor.
@@ -87,6 +87,7 @@ export function derive(map,rows,layers={recent:[],passages:[]}) {
       if(!rule || rule[0]!==w || rule[1]!==h) continue
       bit=kind==='Unclassified'||kind===rule[2]?kinds[rule[2]]:32
     }
+    if(bit===kinds.Wall) wallAnchors.add(key(x,y))
     for(let i=0;i<w;i++) for(let j=0;j<h;j++) {
       const id=key(x+i,y-j)
       seen.set(id,(seen.get(id)||0)|bit)
@@ -109,7 +110,10 @@ export function derive(map,rows,layers={recent:[],passages:[]}) {
       }
       continue
     }
-    const shape=bits&7
+    // A rectangular wall sprite can overhang a walkable cell. Only a
+    // calibrated floor and a recorded step together can resolve its edge.
+    const overlap=(bits&7)===(kinds.Corridor|kinds.Wall)
+    const shape=overlap && step && !wallAnchors.has(id) ? kinds.Corridor : bits&7
     const type=shape===1?'corridor':shape===2?'wall':shape===4||shape===6?'obstacle':null
     if(!type || (type!=='corridor' && (bits&24))) continue
     const y=Math.floor(id/1024),x=id-y*1024

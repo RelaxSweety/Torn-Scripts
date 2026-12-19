@@ -82,3 +82,20 @@ test('learn parallel dividers and repeatedly resisted obstacles with independent
   assert.deepEqual(derive(map,[...walls,visit]),[])
   assert.deepEqual(derive(map,[...rocks,visit]),[])
 })
+
+test('373,384 is a stepped floor under the edge of a wall sprite',()=>{
+  const map={tiles:[[372,384,'corridor',null,0,true,[],'verified']]}
+  const floor={x:373,y:384,width:1,height:1,fingerprint:'img-4479d3bab141d7d9',kind:'Unclassified'}
+  const wall={...floor,y:385,height:2,fingerprint:'img-0fef4301e1ea0579',kind:'Wall'}
+  const rock={...floor,y:385,fingerprint:'img-dd619ea436c7c6eb'}
+  const step={...floor,fingerprint:'',kind:'Step'}
+  const rows=[floor,step,wall,rock]
+  const patch=derive(map,rows)
+  assert.deepEqual(patch,[[373,384,'corridor',null,0,true,[],'verified'],
+    [373,385,'obstacle',null,0,null,[],'preliminary']])
+  assert.deepEqual(derive(map,rows.slice().reverse()),patch)
+  for(const evidence of [[floor,wall,{...step,kind:'Visit'}],[wall,step],
+    [...rows,{...wall,y:384}],[...rows,{...rock,y:384}],[...rows,{...floor,kind:'Wall'}]]) {
+    assert(!derive(map,evidence).some(t=>t[0]===373&&t[1]===384))
+  }
+})
