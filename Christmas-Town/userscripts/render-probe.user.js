@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Christmas Town — Map rendering probe
 // @namespace    https://github.com/RelaxSweety/Torn-Scripts
-// @version      5.0.0
+// @version      5.0.1
 // @updateURL    https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
 // @downloadURL  https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
-// @description  Automatic Mapper v5.0 for the Labyrinth. Optional signed D1 uploads, coverage and private diagnostic exports.
+// @description  Automatic Mapper v5.0.1 for the Labyrinth. Optional signed D1 uploads, coverage and private diagnostic exports.
 // @match        https://www.torn.com/*
 // @match        https://torn.com/*
 // @run-at       document-idle
@@ -64,7 +64,7 @@
     </style>
     <div id="highlights"></div><button id="open">Mapper</button>
     <section hidden>
-      <b>Labyrinth · Automatic Mapper v5.0</b>
+      <b>Labyrinth · Automatic Mapper v5.0.1</b>
       <p id="status" role="status">Only start inside the Labyrinth. Diagnostics stay local. Check Cloud sync for upload status.</p>
       <button id="start">Start recording</button><button id="stop" disabled>Stop recording</button>
       <button id="hide">Minimize</button>
@@ -762,6 +762,7 @@
     const url=new URL('/observations',workerURL).href
     const message=JSON.stringify({scope:'christmas-town-labyrinth/v1',at:Date.now(),rows})
     const signature=await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},cloud.keys.privateKey,new TextEncoder().encode(message))
+    cloud.stage='network'
     const body=JSON.stringify({key:cloud.key,signature:encode64(signature),message})
     const headers={'Content-Type':'application/json'}
     const gm=typeof GM_xmlhttpRequest==='function'?GM_xmlhttpRequest:
@@ -769,7 +770,7 @@
     let timeout
     try {
       const response=await Promise.race([
-        typeof PDA_httpPost==='function'?PDA_httpPost(url,body,headers):
+        typeof PDA_httpPost==='function'?PDA_httpPost(url,headers,body):
         gm?new Promise((resolve,reject)=>{
           const r=gm({method:'POST',url,headers,data:body,anonymous:true,redirect:'error',timeout:12000,
             onload:resolve,onerror:reject,ontimeout:reject,onabort:reject})
@@ -778,7 +779,12 @@
         new Promise((_,reject)=>{timeout=setTimeout(reject,15000)})
       ])
       if(Number(response.status)===403) return false
-      if(Number(response.status)!==200) throw Error()
+      const status=Number(response.status)
+      if(status!==200) {
+        if(Number.isInteger(status)&&status>=100&&status<=599) cloud.stage='HTTP '+status
+        throw Error()
+      }
+      cloud.stage='invalid confirmation'
       const result=JSON.parse(response.responseText??await response.text())
       if(result.accepted!==rows.length||result.device!==cloud.code) throw Error()
       return true
@@ -787,12 +793,14 @@
   async function sendCloud() {
     if(!cloud.on||cloud.busy||!cloud.keys) return
     cloud.busy=true
+    cloud.stage='queue storage'
     try {
       if(!await storeRequest('settings','readonly',s=>s.get('enabled'))) {
         cloud.on=false;cloudControls();return
       }
       const count=await storeRequest('outbox','readonly',s=>s.count())
       const keys=cloud.ready?await storeRequest('outbox','readonly',s=>s.getAllKeys(null,80)):[]
+      cloud.stage='signing'
       if((!cloud.ready||keys.length) && !await postCloud(keys.map(k=>JSON.parse(k)))) {
         cloud.ready=false
         cloudText('Awaiting owner approval · '+count+' queued. Share only the public code below.')
@@ -800,14 +808,15 @@
         return
       }
       cloud.ready=true
+      cloud.stage='queue storage'
       if(keys.length) await storeRequest('outbox','readwrite',s=>{for(const k of keys) s.delete(k)})
       cloud.delay=3000
       const left=await storeRequest('outbox','readonly',s=>s.count())
       cloudText('Connected · '+(left?left+' queued':'all queued records sent'))
       if(left) planUpload(2000)
     } catch {
-      cloudText('Upload interrupted · retrying automatically')
       cloud.delay=Math.min(120000,cloud.delay*2)
+      cloudText('Upload interrupted · '+cloud.stage+' · retrying in '+cloud.delay/1000+'s')
       planUpload(cloud.delay)
     } finally {
       cloud.busy=false
@@ -1160,6 +1169,8 @@
       attempt=null
       resetHoldClock()
       session.held++
+      session.holdReason=frame.reason==='Waiting for coordinate agreement' && !data.layout.readout
+        ? 'Scroll until the coordinate bar above the maze is visible.' : frame.reason
       data.mapping={state:frame.reason,center:frame.center}
       return
     }
@@ -1939,6 +1950,7 @@
     const stats=c?.stats
     $('summary').textContent=[
       summary,
+      !synced && session?.holdReason,
       c && current.cols+' × '+current.rows+' · Published '+(published?stats.published:'?')+
         ' · Prior local '+stats.priorLocal+' · New '+stats.newLocal,
       c && 'Unverified '+(published?stats.cells-stats.verified:'?')+' · Review '+(published?stats.review:stats.review+' local')+
@@ -1998,7 +2010,7 @@
   function combinedReport() {
     inferLibrary()
     // Append compact diagnostic samples directly to avoid inflating them into a second object graph.
-    const fields={format:'ct-labyrinth-bundle/1',version:'5.0.0',readiness:readiness(),evidence:evidenceReview()}
+    const fields={format:'ct-labyrinth-bundle/1',version:'5.0.1',readiness:readiness(),evidence:evidenceReview()}
     return JSON.stringify(fields).slice(0,-1)+',"map":'+localReport()+',"catalogue":'+assetReport()+
       ',"publication":'+publicationReport()+',"unresolved":'+unresolvedReport()+
       ',"diagnostics":'+(samples.length?report():'null')+'}'
@@ -2570,7 +2582,7 @@
     revisitKeys=new Set(coordinateOnly)
     liveTrail=newTrail()
     session={motion:newMotion(),revisited:[],accepted:0,held:0,recovered:0,newObjects:0,gaps:[]}
-    metrics={intentChanges:[],noMotion:[],skippedScans:0,fastChecks:0,version:'5.0.0',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
+    metrics={intentChanges:[],noMotion:[],skippedScans:0,fastChecks:0,version:'5.0.1',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
       crossings:[],passes:[],coordinateUpdates:[],graphicUpdates:[],scans:0}
     area.hidden=true
     recording=true

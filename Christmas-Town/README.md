@@ -6,7 +6,7 @@ Standalone Cloudflare Worker for [RelaxSweety/Torn-Scripts](https://github.com/R
 
 **Preliminary map.** The viewer draws generic snowy paths, brick walls and rocks from the published classifications. Dark speckled cells are unknown. Blank areas are unmapped. The gold question mark marks a possible exit. Tap **Start** to zoom to the entrance or **Fit map** for the whole maze. Tap a tile for coordinates and verification status. Use **Layers** for optional walkability and uncertainty overlays. [Legacy SVG](https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/maze.svg) remains available separately. Its colors represent classifications only.
 
-## Automatic Mapper v5.0 · connect a device
+## Automatic Mapper v5.0.1 · connect a device
 
 [Install or update the userscript](https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js). Keep one enabled copy. Existing v4 browser observations, diagnostic recording and JSON exports remain available.
 
@@ -15,6 +15,10 @@ Standalone Cloudflare Worker for [RelaxSweety/Torn-Scripts](https://github.com/R
 3. Tap **Sync now** or wait up to a minute for approval detection. Once connected, start recording and explore. New aligned visits, steps and eligible object anchors queue during play. Queued data is retained across reloads. Keep the page open until the queue drains or reopen it later. Network retries back off up to two minutes. Pause stops future uploads and retains pending records. An in-flight upload may finish.
 4. **Include existing local map** queues existing evidence only after confirmation. To include older recordings, import them locally first. Recording diagnostics, raw graphics, URLs, full movement samples, tentative coordinate-only reads and game credentials are excluded. Only a position, fingerprint ID, dimensions and classification are allowed per row. Unknown graphics need repeat evidence. Flagged moving or temporary items are skipped. Earlier observations remain in the review history when labels change.
 5. The device key is non-exportable and stored in IndexedDB on the Torn origin. Other scripts on that origin may access storage or invoke signing. Clearing site data loses the queue and requires pairing again. Erasing local observations clears pending rows on this browser but cannot remove submitted evidence. Back up diagnostics separately.
+
+### Torn PDA troubleshooting
+
+Update v5.0.0 in place to v5.0.1 or later. The original v5.0.0 PDA call reversed headers and body. The fix preserves the device key and pending records on the same Torn hostname. Stop and save any unsaved diagnostics before reloading. Tap **Sync now** and wait for confirmation. If interrupted, report the stage or HTTP status shown. An absent coordinate bar prevents aligned visits even when uploads work. Scroll the game page until both the bar and maze are visible.
 
 ### D1 operations and publication
 
@@ -88,9 +92,9 @@ node tests/browser.cjs
 
 - The [official wiki](https://wiki.torn.com/wiki/Christmas_Town) and [Torn terms](https://www.torn.com/rules.php#tab=terms_of_use&part=how_you_may_use_material_on_our_site) did not establish a reusable tile library. Obtain authorized full-resolution assets and references before comparing colors, shapes, texture, placement, alignment, proportions and transitions. No original visual fidelity is claimed.
 
-## Automatic Mapper v5.0
+## Automatic Mapper v5.0.1
 
-[Install Automatic Mapper v5.0](https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js) or import it into Torn PDA. The original script name, namespace and update URLs remain in the metadata so existing installations can update in place. If the script manager prompts, approve the new HTTP grants for api.github.com, raw.githubusercontent.com and christmas-town-map.tuserver.workers.dev. Only these public hosts are needed. No API key is required. Check current Torn rules before use. The script activates on Torn URLs containing christmasTown, christmas_town or christmas-town.
+[Install Automatic Mapper v5.0.1](https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js) or import it into Torn PDA. The original script name, namespace and update URLs remain in the metadata so existing installations can update in place. If the script manager prompts, approve the new HTTP grants for api.github.com, raw.githubusercontent.com and christmas-town-map.tuserver.workers.dev. Only these public hosts are needed. No API key is required. Check current Torn rules before use. The script activates on Torn URLs containing christmasTown, christmas_town or christmas-town.
 
 1. Enter **the Labyrinth** and keep the coordinate bar and board visible. The script recognizes Christmas Town board geometry but cannot distinguish different towns with the same layout. Only start in the Labyrinth and stop before changing maps.
 2. Choose **Mapper → Start recording** and explore manually. The minimized indicator shows synchronized coordinates, previous coverage and diagnostic sample count. **Syncing** means the label or board is still settling. **Local** means the published reference has yet to be confirmed. Tap the indicator to inspect the last aligned position.

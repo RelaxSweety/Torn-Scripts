@@ -12,6 +12,8 @@ async function run(browser){
   page.on('pageerror',e=>errors.push(e.message))
   let interrupted=true,received=[]
   await page.exposeFunction('sendLocal',async(body,headers)=>{
+    assert.deepEqual(headers,{'Content-Type':'application/json'})
+    assert.equal(typeof body,'string')
     const {rows}=JSON.parse(JSON.parse(body).message)
     assert(!/https:|secret|samples|movement|token/.test(body))
     if(rows.length && interrupted) return {status:503}
@@ -30,7 +32,12 @@ async function run(browser){
   async function open(){
     await page.goto('https://www.torn.com/page.php?sid=christmasTown')
     await page.evaluate(()=>{
-      window.PDA_httpPost=(url,body,headers)=>window.sendLocal(body,headers)
+      // Torn PDA userscripts/TornPDA_API.js passes headers before body.
+      window.PDA_httpPost=(url,headers,body)=>{
+        if(url!=='https://christmas-town-map.tuserver.workers.dev/observations' ||
+            headers?.['Content-Type']!=='application/json'||typeof body!=='string') throw Error('PDA POST contract')
+        return window.sendLocal(body,headers)
+      }
       window.PDA_httpGet=async()=>({status:503})
     })
     await page.addScriptTag({content:script})
@@ -52,12 +59,18 @@ async function run(browser){
   execFileSync(process.env.WRANGLER,['d1','execute','christmas-town-labyrinth','--local','--command',
     "INSERT INTO devices(id) VALUES('"+code+"')"],{stdio:'ignore'})
   await page.click('#cloudSend')
-  await page.getByText(/Upload interrupted/).waitFor()
+  await page.getByText(/Upload interrupted · HTTP 503/).waitFor()
   interrupted=false
   await open()
   await page.getByText(/all queued records sent/).waitFor()
   assert.equal(await page.textContent('#deviceCode'),code)
   assert.deepEqual(received,[[363,435,'',1,1,'Visit']])
+  await page.evaluate(()=>document.querySelector('body > div').textContent='')
+  await page.click('#start')
+  await page.waitForTimeout(350)
+  if(!await page.isVisible('#stop')) await page.click('#open')
+  await page.click('#stop')
+  assert.match(await page.textContent('#summary'),/coordinate bar above the maze/)
   await page.click('#cloudToggle')
   await page.getByText(/Paused/).waitFor()
   assert.deepEqual(errors,[])
