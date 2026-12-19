@@ -9,7 +9,7 @@ async function run(browser,mobile){
   page.setDefaultTimeout(site?15000:4000)
   const errors=[]
   page.on('pageerror',e=>errors.push(e.message))
-  let additional=false,version=1,count=0,png,direct=0
+  let showLayers=false,additional=false,version=1,count=0,png,direct=0
   if(!site) await page.route('**/*',async route=>{
     const path=new URL(route.request().url()).pathname
     if(path==='/repos/RelaxSweety/Torn-Scripts/commits'){
@@ -27,12 +27,17 @@ async function run(browser,mobile){
       if(version>=3) return route.fulfill({status:503})
       const copy=structuredClone(map)
       if(additional) copy.markers.portals.push([400,450])
+      if(showLayers) {
+        copy.markers.passages=[[333,409]]
+        copy.tiles.push([333,409,'corridor',null,0,null,[],'preliminary'])
+        copy.recent=[[333,409,'new'],[343,367,'verified']]
+      }
       if(version===2) {
         copy.assets={test:'test.png'}
         for(const tile of copy.tiles) tile[3]='test'
         copy.tiles[0][6]=[['test',90]]
       }
-      return route.fulfill({json:{map:copy,base:'https://test/',updated:'2026-01-0'+version,sha:String(version).repeat(40)}})
+      return route.fulfill({json:{map:copy,layerRevision:showLayers?'layers':'none',base:'https://test/',updated:'2026-01-0'+version,sha:String(version).repeat(40)}})
     }
     if(path.endsWith('.png')) return route.fulfill({contentType:'image/png',body:Buffer.from(png,'base64')})
     return route.fulfill({path:'public'+(path==='/'?'/index.html':path)})
@@ -220,6 +225,25 @@ async function run(browser,mobile){
   await page.waitForFunction(()=>!document.querySelector('output').textContent)
   await settle()
   assert(zoomed===await hash())
+  showLayers=true
+  await click('refresh')
+  await page.waitForFunction(()=>!document.querySelector('#findPassage').disabled)
+  await page.click('summary')
+  assert.equal(await page.textContent('#newCount'),'1 new')
+  assert.equal(await page.textContent('#verifiedCount'),'1 verified')
+  await click('findPassage')
+  assert.match(await page.textContent('#cell'),/333, 409 · Passageway/)
+  await page.click('summary')
+  const passage=await hash()
+  await click('passages')
+  assert(passage!==await hash())
+  await click('passages')
+  await click('recent')
+  assert(passage!==await hash())
+  assert.match(await page.textContent('#cell'),/Passageway · new/)
+  await click('recent')
+  await page.click('summary')
+  showLayers=false
   additional=true
   await click('refresh')
   await page.waitForFunction(()=>!document.querySelector('#refresh').disabled)

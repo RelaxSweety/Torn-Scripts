@@ -86,6 +86,8 @@ if __name__=='__main__':
                 query(sql)
                 sql=''
         if sql.strip(): raise SystemExit('Incomplete schema statement')
+        if not any(c['name']=='layers' for c in query('PRAGMA table_info(automatic_map)')):
+            query('ALTER TABLE automatic_map ADD COLUMN layers TEXT')
     elif op=='publish': publish()
     elif op in ('approve','revoke'):
         code=sys.argv[2].lower()

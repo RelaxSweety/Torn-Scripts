@@ -6,6 +6,10 @@ Standalone Cloudflare Worker for [RelaxSweety/Torn-Scripts](https://github.com/R
 
 **Preliminary map.** The viewer draws generic snowy paths, brick walls and rocks from the published classifications. Dark speckled cells are unknown. Blank areas are unmapped. The gold question mark marks a possible exit. Tap **Enter/Exit** to cycle through portals or **Fit map** for the whole maze. Tap a tile for coordinates and verification status. Use **Layers → Grid axis labels** for X along the top and Y along the left. Tick spacing adapts to zoom. **Tile coordinates**, walkability and uncertainty can be toggled separately. [Legacy SVG](https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/maze.svg) remains available separately. Its colors represent classifications only.
 
+**Layers → Passageways → Find** cycles through purple arches on mapped corridors. These identify passageway tiles independently of recorded portal crossings. Green portal arrows shrink when zoomed out.
+
+**Layers → Recently discovered** highlights automatic D1 discoveries from the last 24 hours. Cyan marks new cells and orange marks newly verified paths. A cell in both groups counts as new until its first sighting leaves the window. Repeat visits do not restart the clock. The viewer checks for expired highlights even when no uploads arrive.
+
 ## Automatic Mapper v5.3.1 · connect a device
 
 [Install or update the userscript](https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js). Keep one enabled copy. Existing v4 browser observations, diagnostic recording and JSON exports remain available.
@@ -34,7 +38,7 @@ Start recording only in the Labyrinth. With Cloud sync enabled, approved uploads
 
 The Worker checks the dimensions and classification of each calibrated pattern in src/terrain.json. Tests keep the userscript rules in sync. Only edge-connected new cells are included. Recognized paths, walls and rocks are preliminary. A recorded step on matching path terrain verifies walkability. Unknown graphics, visits alone and isolated groups cannot create tiles. Reviewed conflicts and verified cells are protected. Conflicting path and wall evidence withholds the automatic cell until review. A new automatic cell may disappear if a later observation contradicts it.
 
-GitHub and maze.svg are reviewed snapshots. D1 stores raw observations privately and maintains the public additions and upgrades in automatic_map. The Worker rebuilds on upload and retries on the next map or revision read after interruption. A scheduled check every five minutes also catches pending changes when no viewer is open. It skips the rebuild if the baseline and observation generation are current. D1 triggers invalidate the derived tiles when observations change. Generation and baseline checks prevent concurrent updates from writing stale results. Run python3 src/d1.py init before deploying to an older database. When changing classification rules, invalidate the cache once with UPDATE automatic_map SET generation=generation+1 WHERE slot=1. Use /map.json for effective cells. The publication table and published_cells view describe the reviewed baseline. Check sha, terrainRevision and portals together to determine whether the map changed. The GitHub SHA alone identifies only the baseline.
+GitHub and maze.svg are reviewed snapshots. D1 stores raw observations privately and maintains the public additions and upgrades in automatic_map. The Worker rebuilds on upload and retries on the next map or revision read after interruption. A scheduled check every five minutes also catches pending changes when no viewer is open. It skips the rebuild if the baseline and observation generation are current. D1 triggers invalidate the derived tiles when observations change. Generation and baseline checks prevent concurrent updates from writing stale results. Run python3 src/d1.py init before deploying to an older database to add the automatic_map.layers cache column. When changing classification rules, invalidate the cache once with UPDATE automatic_map SET generation=generation+1 WHERE slot=1. Use /map.json for effective cells. The publication table and published_cells view describe the reviewed baseline. Check sha, terrainRevision, layerRevision and portals together to determine whether the map changed. The GitHub SHA alone identifies only the baseline.
 
 ### D1 operations and publication
 
@@ -116,6 +120,10 @@ node tests/browser.cjs
 ```
 
 - The [official wiki](https://wiki.torn.com/wiki/Christmas_Town) and [Torn terms](https://www.torn.com/rules.php#tab=terms_of_use&part=how_you_may_use_material_on_our_site) did not establish a reusable tile library. Obtain authorized full-resolution assets and references before comparing colors, shapes, texture, placement, alignment, proportions and transitions. No original visual fidelity is claimed.
+
+**Layers → Passageways → Find** cycles through purple arches on mapped corridors. These identify passageway tiles independently of recorded portal crossings. Green portal arrows shrink when zoomed out.
+
+**Layers → Recently discovered** highlights automatic D1 discoveries from the last 24 hours. Cyan marks new cells and orange marks newly verified paths. A cell in both groups counts as new until its first sighting leaves the window. Repeat visits do not restart the clock. The viewer checks for expired highlights even when no uploads arrive.
 
 ## Automatic Mapper v5.3.1
 

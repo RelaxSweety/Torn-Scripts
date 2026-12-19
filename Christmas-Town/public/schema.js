@@ -25,6 +25,11 @@ export function validate(map) {
     check(Array.isArray(points)&&points.length&&points.every(p=>Array.isArray(p)&&coord(p)&&p[0]>=0&&p[0]<=1000&&p[1]>=-499&&p[1]<=500))
     check(new Set(points.map(p=>p.join())).size===points.length)
   }
+  const passages=map.markers.passages??[]
+  check(Array.isArray(passages)&&passages.every(p=>Array.isArray(p)&&coord(p)&&seen.has(p.join())))
+  const recent=map.recent??[]
+  check(Array.isArray(recent)&&recent.every(p=>Array.isArray(p)&&p.length===3&&
+    coord(p.slice(0,2))&&seen.has(p.slice(0,2).join())&&['new','verified'].includes(p[2])))
   const disputes = new Set()
   for (const {at,observations} of map.conflicts) {
     check(coord(at) && seen.get(at.join())==='conflict' && observations.length>=2 &&

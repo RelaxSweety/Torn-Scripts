@@ -81,6 +81,7 @@ test('signed evidence, duplicate retries, review, publication isolation and revo
   assert.deepEqual(expanded.map.tiles.slice(-3),[
     [x,y,'corridor',null,0,true,[],'verified'],
     [x+1,y,'wall',null,0,null,[],'preliminary'],[x+2,y,'wall',null,0,null,[],'preliminary']])
+  assert.deepEqual(expanded.map.recent,[[x,y,'new'],[x+1,y,'new'],[x+2,y,'new']])
   assert(!JSON.stringify(expanded).includes(floor))
   assert.equal(await send(patch),200)
   assert.deepEqual(await get('map.json'),expanded)

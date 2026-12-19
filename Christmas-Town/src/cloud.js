@@ -16,15 +16,30 @@ function valid(row) {
      typeof id==='string'&&/^img-[0-9a-f]{16}$/.test(id)&&labels.includes(label))
 }
 
+// Do not expose device identifiers, raw timestamps or movement history.
+export function visibleLayers({recent,passages},now=Date.now()) {
+  const cutoff=now/1000-86400
+  const cells=[]
+  for(const [x,y,added,verified] of recent) {
+    if(added>cutoff) cells.push([x,y,'new'])
+    else if(verified>cutoff) cells.push([x,y,'verified'])
+  }
+  return {recent:cells,passages}
+}
+
 export async function liveMap(db) {
-  const {sha,updated,terrainRevision,map}=await publication(db)
+  const {sha,updated,terrainRevision,map,layers}=await publication(db)
+  const visible=visibleLayers(layers)
+  const layerRevision=hex(await crypto.subtle.digest('SHA-256',encode(JSON.stringify(visible))))
+  if(visible.recent.length) map.recent=visible.recent
+  if(visible.passages.length) map.markers.passages=visible.passages
   const {points}=await db.prepare(`SELECT json_group_array(json_array(x,y)) points FROM
     (SELECT DISTINCT x,y FROM portal_events WHERE visible=1 ORDER BY x,y)`).first()
   const portals=map.markers.portals??[map.markers.start]
   const known=new Set(portals.map(p=>p.join()))
   for(const point of JSON.parse(points)) if(!known.has(point.join())) portals.push(point)
   map.markers.portals=portals
-  return {sha,updated,terrainRevision,portals,base:'https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/'+sha+'/Christmas-Town/',map}
+  return {sha,updated,terrainRevision,layerRevision,portals,base:'https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/'+sha+'/Christmas-Town/',map}
 }
 
 export async function ingest(request,env,headers,ctx) {

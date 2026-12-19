@@ -33,7 +33,13 @@ function prepare(map,images) {
   for(const [x,y] of portals) {
     l=Math.min(l,x);r=Math.max(r,x);b=Math.min(b,y);t=Math.max(t,y)
   }
-  return {map,images,rows,portals,bounds:[l,r,b,t]}
+  const passages=map.markers.passages||[]
+  const recent=new Map((map.recent||[]).map(([x,y,kind])=>[x+','+y,kind]))
+  const added=[...recent.values()].filter(kind=>kind==='new').length
+  $('newCount').textContent=added+' new'
+  $('verifiedCount').textContent=(recent.size-added)+' verified'
+  $('findPassage').disabled=!passages.length
+  return {map,images,rows,portals,passages,recent,bounds:[l,r,b,t]}
 }
 
 function redraw() {
@@ -118,6 +124,7 @@ function draw() {
   frame=0
   if(!state) return
   const {rows,images,map}=state
+  const highlight=enabled('recent') && state.recent.size
   ctx.clearRect(0,0,canvas.width,canvas.height)
   ctx.imageSmoothingEnabled=false
   const X=x=>Math.round((w/2+(x-cx)*scale)*ratio)
@@ -153,6 +160,23 @@ function draw() {
       if(id===null || !images.has(map.assets[id])) terrain(type,a,b,dw,dh,x,y)
       else sprite(id,angle)
       for(const layer of layers) sprite(...layer)
+      if(highlight) {
+        const kind=state.recent.get(x+','+y)
+        if(!kind) {
+          ctx.fillStyle='#08141f99'
+          ctx.fillRect(a,b,dw,dh)
+        } else {
+          const color=kind==='new'?'#4de5ff':'#ffb849'
+          ctx.fillStyle=color+(scale<10?'ad':'42')
+          ctx.fillRect(a,b,dw,dh)
+          if(scale>=10) {
+            const line=Math.min(dw/5,2*ratio)
+            ctx.lineWidth=line
+            ctx.strokeStyle=color
+            ctx.strokeRect(a+line/2,b+line/2,dw-line,dh-line)
+          }
+        }
+      }
       if(enabled('uncertain') && status!=='verified') {
         ctx.strokeStyle=status==='conflict'?'#ff5161':'#ffbf5599'
         ctx.lineWidth=ratio
@@ -174,19 +198,34 @@ function draw() {
         text(x+','+y,a+dw/2,b+dh/2,11)
     }
   }
-  const mark=([x,y],label,color)=>{
-    const u=X(x+.5),v=Y(y+.5),size=11*ratio
+  if(enabled('passages')) for(const [x,y] of state.passages) {
+    const u=X(x+.5),v=Y(y+.5),r=limit(scale*.39,4,12)*ratio
+    ctx.beginPath()
+    ctx.moveTo(u-r,v+r)
+    ctx.arc(u,v,r,Math.PI,2*Math.PI)
+    ctx.lineTo(u+r,v+r)
+    ctx.fillStyle='#15132c'
+    ctx.fill()
+    ctx.lineWidth=r*.6
+    ctx.strokeStyle='#15132c'
+    ctx.stroke()
+    ctx.lineWidth=r*.36
+    ctx.strokeStyle='#edacff'
+    ctx.stroke()
+  }
+  const mark=([x,y],label,color,radius=11)=>{
+    const u=X(x+.5),v=Y(y+.5),size=radius*ratio
     ctx.beginPath()
     ctx.arc(u,v,size,0,Math.PI*2)
     ctx.fillStyle=color;ctx.fill()
-    ctx.lineWidth=2*ratio;ctx.strokeStyle='#09151f';ctx.stroke()
-    ctx.font='800 '+14*ratio+'px system-ui'
+    ctx.lineWidth=Math.min(2,radius*.21)*ratio;ctx.strokeStyle='#09151f';ctx.stroke()
+    ctx.font='800 '+size*1.28+'px system-ui'
     ctx.textAlign='center';ctx.textBaseline='middle'
     ctx.fillStyle='#09151f';ctx.fillText(label,u,v)
   }
   if(enabled('latest')) mark(map.markers.latest,'P','#9dbdff')
   if(enabled('exits')) for(const p of map.markers.exits) mark(p,'?','#ffd177')
-  if(enabled('portals')) for(const point of state.portals) mark(point,'↔','#78e4c5')
+  if(enabled('portals')) for(const point of state.portals) mark(point,'↔','#78e4c5',limit(scale*.43,4.5,11))
   if(selection) {
     const [x,y]=selection
     ctx.strokeStyle='#ffbe3f';ctx.lineWidth=2*ratio
@@ -199,7 +238,7 @@ function draw() {
 const savedKey='labyrinth.confirmed.v1'
 function showBackup(map,label) {
   validate(map)
-  state=prepare(map,new Map())
+  state=prepare({...map,recent:[]},new Map())
   fit()
   $('date').textContent=label+' · '+map.tiles.length.toLocaleString()+' mapped cells'
 }
@@ -263,19 +302,19 @@ async function refresh(background=false) {
       const check=await fetch('/revision',{cache:'no-store',signal:controller.signal})
       if(!check.ok) throw Error()
       const meta=await check.json()
-      if(meta.sha===state.sha && meta.terrainRevision===state.terrainRevision &&
+      if(meta.sha===state.sha && meta.layerRevision===state.layerRevision && meta.terrainRevision===state.terrainRevision &&
          JSON.stringify(meta.portals)===JSON.stringify(state.portals)) {
         note.textContent=''
         return
       }
     }
-    const {sha,base,updated,map,terrainRevision,offline}=await live(controller.signal)
+    const {sha,base,updated,map,terrainRevision,layerRevision,offline}=await live(controller.signal)
     const files=new Set()
     for(const [,,,id,,,layers] of map.tiles) {
       if(id!==null) files.add(map.assets[id])
       for(const [key] of layers) files.add(map.assets[key])
     }
-    if(state?.sha!==sha || state.terrainRevision!==terrainRevision || JSON.stringify(state.portals)!==JSON.stringify(portalPoints(map))) {
+    if(state?.sha!==sha || state.layerRevision!==layerRevision || state.terrainRevision!==terrainRevision || JSON.stringify(state.portals)!==JSON.stringify(portalPoints(map))) {
       const images=new Map()
       await Promise.all(Array.from(files,async file=>{
         const img=new Image()
@@ -289,7 +328,7 @@ async function refresh(background=false) {
         images.set(file,img)
       }))
       const initial=!state
-      state={...prepare(map,images),sha,terrainRevision}
+      state={...prepare(map,images),sha,terrainRevision,layerRevision}
       if(initial || autoFit) fit()
       if(selection) inspect(...selection)
       redraw()
@@ -363,8 +402,10 @@ function inspect(x,y) {
   const names={corridor:'Path',wall:'Wall',obstacle:'Rock',unknown:'Unknown',possibleExit:'Possible exit'}
   const portal=state.portals.some(([a,b])=>a===x&&b===y)
   selection=[x,y]
-  const name=portal?'Enter/Exit':tile?names[tile[2]]:'Unmapped'
-  $('cell').textContent=x+', '+y+' · '+name+(tile && tile[7]!=='verified'?' · '+tile[7]:'')
+  const passage=state.passages.some(([a,b])=>a===x&&b===y)
+  const name=portal?'Enter/Exit':passage?'Passageway':tile?names[tile[2]]:'Unmapped'
+  const change=enabled('recent') && state.recent.get(x+','+y)
+  $('cell').textContent=x+', '+y+' · '+name+(change?' · '+change:tile && tile[7]!=='verified'?' · '+tile[7]:'')
   redraw()
 }
 canvas.onlostpointercapture=canvas.onpointercancel=e=>{tap=null;pointers.delete(e.pointerId)}
@@ -375,16 +416,19 @@ canvas.onpointerup=e=>{
   tap=null
   pointers.delete(e.pointerId)
 }
-$('goPortal').onclick=()=>{
-  if(!state) return
-  const previous=state.portals.findIndex(p=>selection&&p[0]===selection[0]&&p[1]===selection[1])
-  const [x,y]=state.portals[(previous+1)%state.portals.length]
+function focusNext(points,layer) {
+  if(!points?.length) return
+  const previous=points.findIndex(p=>selection&&p[0]===selection[0]&&p[1]===selection[1])
+  const [x,y]=points[(previous+1)%points.length]
   autoFit=false
   scale=Math.max(scale,Math.min(36,w/11,h/10))
   cx=x+.5;cy=y+.5
-  $('portals').checked=true
+  $(layer).checked=true
+  menu.open=false
   inspect(x,y)
 }
+$('goPortal').onclick=()=>focusNext(state?.portals,'portals')
+$('findPassage').onclick=()=>focusNext(state?.passages,'passages')
 const menu=document.querySelector('details')
 document.addEventListener('pointerdown',e=>{if(!menu.contains(e.target)) menu.open=false})
 document.addEventListener('keydown',e=>{if(e.key==='Escape') menu.open=false})
@@ -400,6 +444,7 @@ $('full').onclick=async()=>{
 $('refresh').onclick=()=>refresh()
 setInterval(()=>{if(!document.hidden) refresh(true)},30000)
 document.onchange=e=>{
+  if(e.target===$('recent') && selection) inspect(...selection)
   if(e.target===$('axes') && autoFit) fit()
   document.querySelector('aside').hidden=!enabled('legend')
   redraw()

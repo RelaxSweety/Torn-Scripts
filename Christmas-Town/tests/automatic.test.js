@@ -21,3 +21,20 @@ test('hold islands, mismatched graphics and conflicts, preserve manual decisions
   assert.deepEqual(derive(map,rows),derive(map,rows.slice().reverse()))
   assert.deepEqual(derive(map,[...rows,path(4)]).map(t=>t[0]),[3])
 })
+
+import {visibleLayers} from '../src/cloud.js'
+
+test('passageways persist while recent highlights expire without uploads',()=>{
+  const map={tiles:[[334,409,'corridor',null,0,null,[],'preliminary']]}
+  const floor={x:333,y:409,width:1,height:1,kind:'Corridor',fingerprint:'img-112788dcfdd22082',received:100000}
+  const arch={...floor,kind:'Unclassified',fingerprint:'img-6799907980f710a7'}
+  const step={...floor,kind:'Step',fingerprint:'',received:180000}
+  const layers={recent:[],passages:[]}
+  derive(map,[arch,step,{...floor,received:181000},floor,{...floor,x:334},{...step,x:334}],layers)
+  assert.deepEqual(visibleLayers(layers,182000000),{recent:[[333,409,'new'],[334,409,'verified']],passages:[[333,409]]})
+  assert.deepEqual(visibleLayers(layers,186400000).recent,[[333,409,'verified'],[334,409,'verified']])
+  assert.deepEqual(visibleLayers(layers,266400000),{recent:[],passages:[[333,409]]})
+  const empty={recent:[],passages:[]}
+  derive(map,[arch],empty)
+  assert.deepEqual(empty,{recent:[],passages:[]})
+})

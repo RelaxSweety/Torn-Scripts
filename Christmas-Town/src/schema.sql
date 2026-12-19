@@ -50,7 +50,7 @@ CREATE INDEX IF NOT EXISTS visible_portals ON portal_events(visible,x,y);
 CREATE TABLE IF NOT EXISTS automatic_map (
  slot INTEGER PRIMARY KEY CHECK(slot=1), generation INTEGER NOT NULL DEFAULT 0,
  applied INTEGER NOT NULL DEFAULT -1, base_sha TEXT, revision TEXT,
- updated TEXT, tiles TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(tiles))
+ updated TEXT, layers TEXT, tiles TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(tiles))
 );
 INSERT OR IGNORE INTO automatic_map(slot) VALUES(1);
 CREATE TRIGGER IF NOT EXISTS terrain_insert AFTER INSERT ON observations BEGIN
