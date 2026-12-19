@@ -20,6 +20,11 @@ export function validate(map) {
   }
   const {start,latest,exits}=map.markers
   for (const p of [start,latest,...exits]) check(coord(p) && seen.has(p.join()))
+  if(map.markers.portals!==undefined) {
+    const points=map.markers.portals
+    check(Array.isArray(points)&&points.length&&points.every(p=>Array.isArray(p)&&coord(p)&&p[0]>=0&&p[0]<=1000&&p[1]>=-499&&p[1]<=500))
+    check(new Set(points.map(p=>p.join())).size===points.length)
+  }
   const disputes = new Set()
   for (const {at,observations} of map.conflicts) {
     check(coord(at) && seen.get(at.join())==='conflict' && observations.length>=2 &&

@@ -18,5 +18,8 @@ async function get(path) {
   return result
 }
 const {map,...revision}=await get('/map.json')
-assert.deepEqual(map,JSON.parse(readFileSync('data/map.json')))
+const base=JSON.parse(readFileSync('data/map.json'))
+assert.deepEqual(map.markers.portals.slice(0,base.markers.portals.length),base.markers.portals)
+if(revision.portals) base.markers.portals=revision.portals
+assert.deepEqual(map,base)
 assert.deepEqual(await get('/revision'),revision)

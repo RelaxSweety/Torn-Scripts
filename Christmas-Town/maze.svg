@@ -2769,8 +2769,9 @@
 <text x="15" y="-337">450</text>
 <text x="15" y="-427">455</text>
 <text x="15" y="-517">460</text>
-<text x="193" y="1158" font-size="15" fill="#ff4545">S</text>
+<circle cx="199" cy="1152" r="11" fill="#78e4c5"/>
+<text x="193" y="1158" font-size="15" font-weight="bold" fill="#09151f">↔</text>
 <text x="1813" y="-138" font-size="15" fill="#ff4545">P</text>
 <text x="40" y="1278">Light: corridor · Dark gray: wall · Gold: obstacle · Purple: uncertain</text>
-<text x="40" y="1303">S: start · P: latest position · Green: possible exit · Background: unmapped</text>
+<text x="40" y="1303">↔ Enter/Exit · P: latest position · Green: possible exit · Background: unmapped</text>
 </g></svg>

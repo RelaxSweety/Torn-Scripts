@@ -8,6 +8,9 @@ const coord=n=>Number.isInteger(n)&&Math.abs(n)<=100000
 function valid(row) {
   if(!Array.isArray(row)||row.length!==6) return false
   const [x,y,id,w,h,label]=row
+  if(label==='PortalEntry'||label==='PortalExit')
+    return coord(x)&&coord(y)&&x>=0&&x<=1000&&y>=-499&&y<=500&&w===1&&h===1&&
+      typeof id==='string'&&/^portal-[0-9a-f]{32}$/.test(id)
   return coord(x)&&coord(y)&&[w,h].every(n=>Number.isInteger(n)&&n>0&&n<=1000)&&
     (id==='' ? w===1&&h===1&&['Visit','Step'].includes(label) :
      typeof id==='string'&&/^img-[0-9a-f]{16}$/.test(id)&&labels.includes(label))
@@ -16,7 +19,14 @@ function valid(row) {
 export async function liveMap(db) {
   const {sha,updated,document}=await db.prepare('SELECT sha,updated,document FROM publication WHERE slot=1').first()
   if(!/^[a-f0-9]{40}$/.test(sha)) throw Error('Missing revision')
-  return {sha,updated,base:'https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/'+sha+'/Christmas-Town/',map:validate(JSON.parse(document))}
+  const map=validate(JSON.parse(document))
+  const {points}=await db.prepare(`SELECT json_group_array(json_array(x,y)) points FROM
+    (SELECT DISTINCT x,y FROM portal_events WHERE visible=1 ORDER BY x,y)`).first()
+  const portals=map.markers.portals??[map.markers.start]
+  const known=new Set(portals.map(p=>p.join()))
+  for(const point of JSON.parse(points)) if(!known.has(point.join())) portals.push(point)
+  map.markers.portals=portals
+  return {sha,updated,portals,base:'https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/'+sha+'/Christmas-Town/',map}
 }
 
 export async function ingest(request,env,headers) {
@@ -51,11 +61,17 @@ export async function ingest(request,env,headers) {
     const db=env.LABYRINTH
     if(!await db.prepare('SELECT 1 FROM devices WHERE id=? AND active=1').bind(id).first()) return reply(403)
     // Retries and replays are idempotent. No raw request or signature is stored.
-    if(rows.length) await db.prepare(`INSERT OR IGNORE INTO observations(device,x,y,fingerprint,width,height,kind)
+    const events=rows.filter(row=>row[5]==='PortalEntry'||row[5]==='PortalExit')
+    const terrain=rows.filter(row=>row[5]!=='PortalEntry'&&row[5]!=='PortalExit')
+    if(events.length) await db.prepare(`INSERT OR IGNORE INTO portal_events(device,event_id,x,y,direction)
+      SELECT ?,json_extract(value,'$[2]'),json_extract(value,'$[0]'),json_extract(value,'$[1]'),
+      json_extract(value,'$[5]') FROM json_each(?)`).bind(id,JSON.stringify(events)).run()
+    if(terrain.length) await db.prepare(`INSERT OR IGNORE INTO observations(device,x,y,fingerprint,width,height,kind)
       SELECT ?,json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]'),
       json_extract(value,'$[3]'),json_extract(value,'$[4]'),json_extract(value,'$[5]') FROM json_each(?)`)
-      .bind(id,JSON.stringify(rows)).run()
-    const {stored}=await db.prepare('SELECT count(*) AS stored FROM observations WHERE device=?').bind(id).first()
+      .bind(id,JSON.stringify(terrain)).run()
+    const {stored}=await db.prepare(`SELECT (SELECT count(*) FROM observations WHERE device=?)
+      +(SELECT count(*) FROM portal_events WHERE device=?) AS stored`).bind(id,id).first()
     return reply(200,{accepted:rows.length,device:id,stored})
   } catch {return reply(503)}
 }

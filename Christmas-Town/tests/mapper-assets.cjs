@@ -53,7 +53,7 @@ async function run(browser){
   await click('open')
   await click('stop')
   const {adaptive}=await read('show')
-  assert.equal(adaptive.version,'5.1.0')
+  assert.equal(adaptive.version,'5.2.0')
   assert(adaptive.fastChecks>0)
   assert.deepEqual(adaptive.coordinateUpdates.map(c=>c.position[0]),[363,364,365])
   const map=await read('viewMap')

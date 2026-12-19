@@ -9,7 +9,7 @@ async function run(browser,mobile){
   page.setDefaultTimeout(site?15000:4000)
   const errors=[]
   page.on('pageerror',e=>errors.push(e.message))
-  let version=1,count=0,png,direct=0
+  let additional=false,version=1,count=0,png,direct=0
   if(!site) await page.route('**/*',async route=>{
     const path=new URL(route.request().url()).pathname
     if(path==='/repos/RelaxSweety/Torn-Scripts/commits'){
@@ -26,6 +26,7 @@ async function run(browser,mobile){
       if(version===5) return route.fulfill({status:429})
       if(version>=3) return route.fulfill({status:503})
       const copy=structuredClone(map)
+      if(additional) copy.markers.portals.push([400,450])
       if(version===2) {
         copy.assets={test:'test.png'}
         for(const tile of copy.tiles) tile[3]='test'
@@ -45,7 +46,8 @@ async function run(browser,mobile){
     assert.match(response.headers()['cache-control'],/no-store/)
     const data=await response.json()
     assert.equal(data.sha,expected)
-    assert.deepEqual(data.map,map)
+    assert.deepEqual(data.map.markers.portals.slice(0,map.markers.portals.length),map.markers.portals)
+    assert.deepEqual(data.map,{...map,markers:{...map.markers,portals:data.portals}})
     await page.waitForFunction(()=>document.querySelector('#date').textContent.startsWith('Updated') &&
       !document.querySelector('#refresh').disabled && document.querySelector('output').textContent==='' && document.querySelector('#date').textContent.startsWith('Updated'))
     await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r()))))
@@ -59,7 +61,7 @@ async function run(browser,mobile){
   const click=async id=>{await page.click('#'+id);await settle()}
   assert(!await page.isChecked('#walk'))
   assert(await page.isChecked('#legend'))
-  assert(await page.isChecked('#start'))
+  assert(await page.isChecked('#portals'))
   await settle()
   if(process.env.MAP_PREVIEW) await page.screenshot({path:'.wrangler/'+(mobile?'phone':'desktop')+'.png'})
   assert(await page.evaluate(()=>{
@@ -69,7 +71,7 @@ async function run(browser,mobile){
     return colors.has(0xfff6f0dc) && colors.has(0xff5265c8)
   }))
   await page.click('summary')
-  for(const id of ['start','latest','exits','uncertain','walk','coords','legend']){
+  for(const id of ['portals','latest','exits','uncertain','walk','coords','axes','legend']){
     const before=await hash()
     await click(id)
     if(id==='legend') assert(!await page.isVisible('aside'))
@@ -79,12 +81,36 @@ async function run(browser,mobile){
   }
   await page.click('summary')
   const original=await hash()
-  await click('goStart')
-  assert.match(await page.textContent('#cell'),/Start/)
+  await click('goPortal')
+  assert.match(await page.textContent('#cell'),/Enter\/Exit/)
   assert.notEqual(original===await hash(),true)
   if(process.env.MAP_PREVIEW && mobile) await page.screenshot({path:'.wrangler/start.png'})
+  await page.click('summary')
+  await page.evaluate(()=>{
+    const ctx=document.querySelector('canvas').getContext('2d')
+    const native=ctx.fillText.bind(ctx)
+    window.ticks=[]
+    ctx.fillText=(s,x,y)=>{window.ticks.push([s,x,y]);native(s,x,y)}
+  })
+  await click('axes')
+  await page.click('summary')
+  const aligned=()=>page.evaluate(([x,y])=>{
+    const canvas=document.querySelector('canvas')
+    return window.ticks.some(([s,u])=>s===String(x)&&Math.abs(u-canvas.width/2)<=1) &&
+      window.ticks.some(([s,,v])=>s===String(y)&&Math.abs(v-canvas.height/2)<=1)
+  },map.markers.portals[0])
+  assert(await aligned())
+  await page.evaluate(()=>window.ticks.length=0)
+  await click('plus')
+  assert(await aligned())
+  await click('minus')
+  await page.evaluate(()=>delete document.querySelector('canvas').getContext('2d').fillText)
+  if(process.env.MAP_PREVIEW && mobile) await page.screenshot({path:'.wrangler/axes.png'})
   await page.locator('canvas').click()
-  assert.match(await page.textContent('#cell'),/Start/)
+  await page.click('summary')
+  await click('axes')
+  await page.click('summary')
+  assert.match(await page.textContent('#cell'),/Enter\/Exit/)
   await click('fit')
   assert.equal(original===await hash(),true)
   if(mobile){
@@ -141,7 +167,7 @@ async function run(browser,mobile){
   })
   version=2
   await page.click('summary')
-  await click('start')
+  await click('portals')
   await click('exits')
   await click('refresh')
   await page.waitForFunction(()=>!document.querySelector('output').textContent)
@@ -185,7 +211,7 @@ async function run(browser,mobile){
     assert((await page.textContent('#date')).startsWith(label))
     assert(normal===await hash())
   }
-  await click('goStart')
+  await click('goPortal')
   const zoomed=await hash()
   assert(zoomed!==normal)
   version=1
@@ -193,6 +219,14 @@ async function run(browser,mobile){
   await page.waitForFunction(()=>!document.querySelector('output').textContent)
   await settle()
   assert(zoomed===await hash())
+  additional=true
+  await click('refresh')
+  await page.waitForFunction(()=>!document.querySelector('#refresh').disabled)
+  await click('fit')
+  await click('goPortal')
+  if(!(await page.textContent('#cell')).includes('400, 450')) await click('goPortal')
+  assert.match(await page.textContent('#cell'),/400, 450 · Enter\/Exit/)
+  additional=false
   version=4
   await page.reload()
   await page.waitForFunction(()=>!document.querySelector('#refresh').disabled)

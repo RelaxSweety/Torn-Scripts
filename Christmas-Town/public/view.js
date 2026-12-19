@@ -14,10 +14,11 @@ function fit() {
   cx=(left+right+1)/2
   cy=(bottom+top+1)/2
   autoFit=true
-  scale=Math.min(Math.max(1,w-24)/(right-left+1),Math.max(1,h-28)/(top-bottom+1),256)
+  scale=Math.min(Math.max(1,w-(enabled('axes')?100:24))/(right-left+1),Math.max(1,h-(enabled('axes')?76:28))/(top-bottom+1),256)
   redraw()
 }
 
+const portalPoints=map=>map.markers.portals??[map.markers.start]
 function prepare(map,images) {
   const rows=new Map()
   let l=Infinity,r=-Infinity,b=Infinity,t=-Infinity
@@ -28,7 +29,11 @@ function prepare(map,images) {
     rows.get(y).push(tile)
   }
   for(const row of rows.values()) row.sort((a,b)=>a[0]-b[0])
-  return {map,images,rows,bounds:[l,r,b,t]}
+  const portals=portalPoints(map)
+  for(const [x,y] of portals) {
+    l=Math.min(l,x);r=Math.max(r,x);b=Math.min(b,y);t=Math.max(t,y)
+  }
+  return {map,images,rows,portals,bounds:[l,r,b,t]}
 }
 
 function redraw() {
@@ -73,6 +78,40 @@ function terrain(type,a,b,w,h,x,y) {
     rect('#3a5260',5,5,7,7)
     rect('#3a5260',8,2,10,4)
   }
+}
+
+// Keep labels on the viewport edges. Ticks use the same tile centres as markers.
+function drawAxes(X,Y) {
+  const left=38*ratio,top=25*ratio
+  ctx.fillStyle='#0d202ef5'
+  ctx.fillRect(0,0,canvas.width,top)
+  ctx.fillRect(0,top,left,canvas.height-top)
+  ctx.font='600 '+12*ratio+'px system-ui'
+  ctx.textAlign='center'
+  ctx.textBaseline='middle'
+  ctx.fillStyle='#78e4c5'
+  ctx.fillText('Y / X',left/2,top/2)
+  function ticks(center,span,gap,drawTick) {
+    const target=Math.max(1,gap/scale)
+    const unit=10**Math.floor(Math.log10(target))
+    const step=unit*[1,2,5,10].find(n=>n*unit>=target)
+    const first=Math.ceil((center-span/scale/2-.5)/step)*step
+    const last=center+span/scale/2-.5
+    for(let n=first;n<=last;n+=step) drawTick(n)
+  }
+  ctx.fillStyle='#d6edf6'
+  ticks(cx,w,34,n=>{
+    const x=X(n+.5)
+    if(x<left+19*ratio || x>canvas.width-19*ratio) return
+    ctx.fillText(String(n),x,top/2)
+    ctx.fillRect(x,top-4*ratio,ratio,4*ratio)
+  })
+  ticks(cy,h,24,n=>{
+    const y=Y(n+.5)
+    if(y<top+9*ratio || y>canvas.height-9*ratio) return
+    ctx.fillText(String(n),left/2-2*ratio,y)
+    ctx.fillRect(left-4*ratio,y,4*ratio,ratio)
+  })
 }
 
 function draw() {
@@ -145,14 +184,15 @@ function draw() {
     ctx.textAlign='center';ctx.textBaseline='middle'
     ctx.fillStyle='#09151f';ctx.fillText(label,u,v)
   }
-  if(enabled('start')) mark(map.markers.start,'S','#78e4c5')
   if(enabled('latest')) mark(map.markers.latest,'P','#9dbdff')
   if(enabled('exits')) for(const p of map.markers.exits) mark(p,'?','#ffd177')
+  if(enabled('portals')) for(const point of state.portals) mark(point,'↔','#78e4c5')
   if(selection) {
     const [x,y]=selection
     ctx.strokeStyle='#ffbe3f';ctx.lineWidth=2*ratio
     ctx.strokeRect(X(x),Y(y+1),X(x+1)-X(x),Y(y)-Y(y+1))
   }
+  if(enabled('axes')) drawAxes(X,Y)
 }
 
 // Render classifications even when remote artwork or GitHub is unavailable.
@@ -213,7 +253,7 @@ async function refresh() {
       if(id!==null) files.add(map.assets[id])
       for(const [key] of layers) files.add(map.assets[key])
     }
-    if(state?.sha!==sha) {
+    if(state?.sha!==sha || JSON.stringify(state.portals)!==JSON.stringify(portalPoints(map))) {
       const images=new Map()
       await Promise.all(Array.from(files,async file=>{
         const img=new Image()
@@ -294,26 +334,28 @@ canvas.onpointermove=e=>{
 function inspect(x,y) {
   const tile=state.rows.get(y)?.find(t=>t[0]===x)
   const names={corridor:'Path',wall:'Wall',obstacle:'Rock',unknown:'Unknown',possibleExit:'Possible exit'}
-  const start=state.map.markers.start
+  const portal=state.portals.some(([a,b])=>a===x&&b===y)
   selection=[x,y]
-  const name=tile?(start[0]===x && start[1]===y?'Start':names[tile[2]]):'Unmapped'
+  const name=portal?'Enter/Exit':tile?names[tile[2]]:'Unmapped'
   $('cell').textContent=x+', '+y+' · '+name+(tile && tile[7]!=='verified'?' · '+tile[7]:'')
   redraw()
 }
 canvas.onlostpointercapture=canvas.onpointercancel=e=>{tap=null;pointers.delete(e.pointerId)}
 canvas.onpointerup=e=>{
-  if(tap && state && pointers.size===1)
+  const ruler=enabled('axes') && (e.offsetX<38 || e.offsetY<25)
+  if(tap && !ruler && state && pointers.size===1)
     inspect(Math.floor(cx+(e.offsetX-w/2)/scale),Math.floor(cy-(e.offsetY-h/2)/scale))
   tap=null
   pointers.delete(e.pointerId)
 }
-$('goStart').onclick=()=>{
+$('goPortal').onclick=()=>{
   if(!state) return
-  const [x,y]=state.map.markers.start
+  const previous=state.portals.findIndex(p=>selection&&p[0]===selection[0]&&p[1]===selection[1])
+  const [x,y]=state.portals[(previous+1)%state.portals.length]
   autoFit=false
   scale=Math.max(scale,Math.min(36,w/11,h/10))
   cx=x+.5;cy=y+.5
-  $('start').checked=true
+  $('portals').checked=true
   inspect(x,y)
 }
 const menu=document.querySelector('details')
@@ -329,7 +371,8 @@ $('full').onclick=async()=>{
   } catch {document.body.classList.toggle('focus')}
 }
 $('refresh').onclick=refresh
-document.onchange=()=>{
+document.onchange=e=>{
+  if(e.target===$('axes') && autoFit) fit()
   document.querySelector('aside').hidden=!enabled('legend')
   redraw()
 }

@@ -35,3 +35,13 @@ CREATE VIEW IF NOT EXISTS review AS
  OR (p.terrain='obstacle' AND instr(kinds,'Wall')>0) THEN 'conflict'
  WHEN large THEN 'footprint' WHEN p.x IS NULL THEN 'new' ELSE 'existing' END assessment
  FROM grouped g LEFT JOIN published_cells p USING(x,y);
+CREATE TABLE IF NOT EXISTS portal_events (
+ device TEXT NOT NULL REFERENCES devices(id), event_id TEXT NOT NULL,
+ x INTEGER NOT NULL CHECK(x BETWEEN 0 AND 1000),
+ y INTEGER NOT NULL CHECK(y BETWEEN -499 AND 500),
+ direction TEXT NOT NULL CHECK(direction IN ('PortalEntry','PortalExit')),
+ received TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ visible INTEGER NOT NULL DEFAULT 1 CHECK(visible IN (0,1)),
+ PRIMARY KEY(device,event_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS visible_portals ON portal_events(visible,x,y);

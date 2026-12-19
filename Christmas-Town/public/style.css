@@ -42,7 +42,7 @@ footer{padding:0 14px calc(10px + env(safe-area-inset-bottom));background:var(--
 nav{gap:8px}
 nav button{flex:1.7;min-height:46px}
 #minus,#plus{font-size:24px;flex:1}
-#goStart{background:var(--mint);color:#0a302e;border-color:transparent}
+#goPortal{min-width:105px;white-space:nowrap;gap:4px;padding:0 6px;background:var(--mint);color:#0a302e;border-color:transparent}
 body.focus header>div,body.focus #refresh,body.focus .tree,body.focus aside,body.focus .info{display:none}
 body.focus header{position:absolute;top:0;right:0;background:none;border:none}
 body.focus footer{padding-top:6px}

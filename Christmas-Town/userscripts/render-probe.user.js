@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Christmas Town — Map rendering probe
 // @namespace    https://github.com/RelaxSweety/Torn-Scripts
-// @version      5.1.0
+// @version      5.2.0
 // @updateURL    https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
 // @downloadURL  https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
-// @description  Automatic Mapper v5.1.0 for the Labyrinth. Optional signed D1 uploads, coverage and private diagnostic exports.
+// @description  Automatic Mapper v5.2.0 for the Labyrinth. Optional signed D1 uploads, coverage and private diagnostic exports.
 // @match        https://www.torn.com/*
 // @match        https://torn.com/*
 // @run-at       document-idle
@@ -64,18 +64,24 @@
     </style>
     <div id="highlights"></div><button id="open">Mapper</button>
     <section hidden>
-      <b>Labyrinth · Automatic Mapper v5.1.0</b>
-      <p id="status" role="status">Only start inside the Labyrinth. Diagnostics stay local. Check Cloud sync for upload status.</p>
+      <b>Labyrinth · Automatic Mapper v5.2.0</b>
+      <p id="status" role="status">Start inside the Labyrinth or use Enter/Exit below to record from outside. Diagnostics stay local. Check Cloud sync for upload status.</p>
       <button id="start">Start recording</button><button id="stop" disabled>Stop recording</button>
       <button id="hide">Minimize</button>
-      <details id="cloud"><summary>Cloud sync · private review</summary>
+      <details id="transfers"><summary>Enter/Exit portals</summary>
+        <p>Record from outside before entering. Named portal actions are detected automatically. For an unlabelled portal, arm the transfer immediately before using it. If still waiting after arrival, mark entry on the landing tile.</p>
+        <button id="outside">Record from outside</button><button id="armTransfer" disabled>Arm exit</button>
+        <button id="entryHere" disabled>Mark entry here</button><p id="portalCount"></p>
+      </details>
+      <details id="cloud"><summary>Cloud sync · public portals, private terrain review</summary>
+        <p>When connected, Enter/Exit coordinates appear publicly on the next map refresh. Crossing history stays private.</p>
         <p>Enable to queue aligned visits, loaded board tiles (including off-screen), fingerprints and labels for owner review. Diagnostics, images and game credentials stay local.</p>
         <button id="cloudToggle" disabled>Enable uploads</button><button id="cloudSend" disabled>Sync now</button>
         <p id="cloudStatus" role="status">Off · local recording only</p>
         <button id="cloudHistory" disabled>Include existing local map</button>
         <div id="cloudPreview" hidden>
           <p id="cloudDetails"></p>
-          <button id="cloudConfirm">Upload for private review</button><button id="cloudCancel">Cancel</button>
+          <button id="cloudConfirm">Upload selected history</button><button id="cloudCancel">Cancel</button>
         </div>
         <div>Public pairing code</div><b id="deviceCode" style="user-select:all"></b>
         <button id="copyCode" disabled>Copy code</button>
@@ -612,6 +618,8 @@
   }
 
   // Local observations are deliberately separate from the published terrain schema.
+  const portalEvents=new Map()
+  let crossingIntent=null,outside=false
   const storageKey='ct.labyrinth.observations.v4'
   const repo='RelaxSweety/Torn-Scripts'
   const path='Christmas-Town/data/map.json'
@@ -717,9 +725,15 @@
       if (!Number.isSafeInteger(n) || n<1) throw Error()
       return [point(at),n]
     })
-    return {points,items,tags,pendingPoints,walks,attempts}
+    const portals=(data.portals||[]).map(({at,direction,id})=>{
+      if (!onBoard(at) || typeof id!=='string' || !/^portal-[0-9a-f]{32}$/.test(id) ||
+          !['PortalEntry','PortalExit'].includes(direction)) throw Error()
+      return {at,direction,id}
+    })
+    return {points,items,tags,pendingPoints,walks,attempts,portals}
   }
-  function mergeObservations({points,items,tags,pendingPoints,walks,attempts}) {
+  function mergeObservations({points,items,tags,pendingPoints,walks,attempts,portals=[]}) {
+    for (const event of portals) portalEvents.set(event.id,event)
     for (const key of walks) stepped.add(key)
     for (const [key,n] of attempts) stalled.set(key,Math.max(n,stalled.get(key)||0))
     for (const key of points) { positions.add(key); coordinateOnly.delete(key) }
@@ -746,7 +760,7 @@
   function persist() {
     try {
       mergeLocal()
-      localStorage.setItem(storageKey,JSON.stringify({version:4,stepped:[...stepped],stalled:[...stalled],positions:[...positions],coordinateOnly:[...coordinateOnly],
+      localStorage.setItem(storageKey,JSON.stringify({version:4,portals:[...portalEvents.values()],stepped:[...stepped],stalled:[...stalled],positions:[...positions],coordinateOnly:[...coordinateOnly],
         objects:[...objects.values()],classifications:Object.fromEntries(labelsById)}))
       storageWarning=''
     } catch { storageWarning='Storage unavailable · export before leaving' }
@@ -906,8 +920,9 @@
       if(!cloud.on) cloudText('Paused · queued records retained')
     }
   }
-  function cloudRows(points,items) {
+  function cloudRows(points,items,events=[]) {
     const rows=new Set()
+    for(const {at,id,direction} of events) rows.add(JSON.stringify([...at,id,1,1,direction]))
     for(const key of points) rows.add(JSON.stringify([...parseKey(key),'',1,1,stepped.has(key)?'Step':'Visit']))
     for(const o of items) {
       if(!o||temporary(o)||uncertain(o)||o.relocated||!validId(o.id)||!(o.views>=2||classification(o)!=='Unclassified')) continue
@@ -915,9 +930,9 @@
     }
     return rows
   }
-  function enqueueCloud(points,items) {
+  function enqueueCloud(points,items,events=[]) {
     if(!cloud.on||!cloud.keys) return
-    const fresh=[...cloudRows(points,items)].filter(k=>!cloud.seen.has(k))
+    const fresh=[...cloudRows(points,items,events)].filter(k=>!cloud.seen.has(k))
     if(!fresh.length) return
     if(cloud.ready) cloudText('Connected · saving observations…')
     for(const k of fresh) cloud.seen.add(k)
@@ -953,9 +968,9 @@
   $('cloudSend').onclick=()=>planUpload(0)
   $('cloudHistory').onclick=()=>{
     if(!cloud.on) return
-    const total=cloudRows(positions,objects.values()).size
+    const total=cloudRows(positions,objects.values(),portalEvents.values()).size
     $('cloudDetails').textContent=total?
-      total+' eligible records ('+positions.size+' visits and '+(total-positions.size)+' object records). Duplicates count once. Diagnostics stay local.':
+      total+' eligible records ('+positions.size+' visits, '+portalEvents.size+' public portal marks and '+(total-positions.size-portalEvents.size)+' object records). Duplicates count once. Diagnostics stay local.':
       'No eligible records. Record with the coordinate bar visible. Unclassified objects need repeat sightings.'
     $('cloudConfirm').hidden=!total
     $('cloudPreview').hidden=false
@@ -964,7 +979,7 @@
   $('cloudConfirm').onclick=async()=>{
     if(!cloud.on||$('cloudPreview').hidden) return
     $('cloudPreview').hidden=true
-    if(await enqueueCloud(positions,objects.values())!==false) planUpload(500)
+    if(await enqueueCloud(positions,objects.values(),portalEvents.values())!==false) planUpload(500)
   }
   window.addEventListener('online',()=>planUpload(500))
   initCloud().catch(()=>cloudText('Device storage unavailable · local recording only'))
@@ -2080,6 +2095,11 @@
 
 
   function updatePanel() {
+    $('outside').disabled=recording || !!samples.length
+    $('armTransfer').disabled=!recording
+    $('armTransfer').textContent=outside?'Arm entry':'Arm exit'
+    $('entryHere').disabled=!recording || !outside
+    $('portalCount').textContent=portalEvents.size+' recorded crossings'
     $('file').disabled=recording
     $('bundle').disabled=$('viewBundle').disabled=recording || (!samples.length && !objects.size && !positions.size && !coordinateOnly.size)
     if (!panel.hidden) {
@@ -2106,9 +2126,9 @@
       coordinateOnly.size+' coordinate-only · awaiting aligned revisit',sourceStatus,storageWarning
     ].filter(Boolean).join('\n')
     $('coverage').textContent=c?c.lines.join('\n'):'No synchronized position yet'
-    $('forget').disabled=recording || (!positions.size && !objects.size && !coordinateOnly.size && !graphics.size)
-    $('exportMap').disabled=$('viewMap').disabled=!positions.size && !objects.size && !coordinateOnly.size
-    $('open').textContent=recording?(view?'● '+(synced?keyOf(current.center)+' · '+c.label:'Syncing')+
+    $('forget').disabled=recording || (!portalEvents.size && !positions.size && !objects.size && !coordinateOnly.size && !graphics.size)
+    $('exportMap').disabled=$('viewMap').disabled=!portalEvents.size && !positions.size && !objects.size && !coordinateOnly.size
+    $('open').textContent=recording && (outside||crossingIntent)?(crossingIntent?'● Portal pending':'● Outside · waiting for entry'):recording?(view?'● '+(synced?keyOf(current.center)+' · '+c.label:'Syncing')+
       (sync.state==='current'?'':published?' · STALE':' · Local')+' · '+samples.length:'Waiting for map'):'Mapper'
   }
 
@@ -2118,7 +2138,7 @@
       classifications:Object.fromEntries(labelsById),temporaryObjects:[...objects.values()].filter(o=>temporary(o)),grid:{east:'+x',north:'+y',anchor:'top left'},
       status:'unverified',publishedRevision:revision,latest:current,coverage:coverage()?.stats,
       stepped:[...stepped].map(parseKey),stalled:[...stalled].map(([k,n])=>[parseKey(k),n]),
-      session,coordinateOnly:[...coordinateOnly].map(parseKey),positions:[...positions].map(parseKey),objects:active,
+      session,portals:[...portalEvents.values()],coordinateOnly:[...coordinateOnly].map(parseKey),positions:[...positions].map(parseKey),objects:active,
       assetCounts:count(active.map(o=>o.id)),
       conflicts:[...reviewData().issues].map(([key,reasons])=>({at:parseKey(key),reasons:[...reasons]})),
       review:published?[...positions].filter(k=>published.get(k)?.walk===false).map(parseKey):null},null,2)
@@ -2156,7 +2176,7 @@
   function combinedReport() {
     inferLibrary()
     // Append compact diagnostic samples directly to avoid inflating them into a second object graph.
-    const fields={format:'ct-labyrinth-bundle/1',version:'5.1.0',readiness:readiness(),evidence:evidenceReview()}
+    const fields={format:'ct-labyrinth-bundle/1',version:'5.2.0',readiness:readiness(),evidence:evidenceReview()}
     return JSON.stringify(fields).slice(0,-1)+',"map":'+localReport()+',"catalogue":'+assetReport()+
       ',"publication":'+publicationReport()+',"unresolved":'+unresolvedReport()+
       ',"diagnostics":'+(samples.length?report():'null')+'}'
@@ -2265,6 +2285,7 @@
       objects.clear()
       clearHighlight()
       positions.clear()
+      portalEvents.clear()
       anchors.clear()
       baseline.clear()
       current=previous=session=null
@@ -2428,7 +2449,7 @@
   window.addEventListener('pagehide',()=>{cancelInputs(); flush()})
 
   const labelObserver=new MutationObserver(records=>{
-    if (!recording || !view) return
+    if (!recording || !view || outside || crossingIntent) return
     labelChanged=true
     const latest=labelPair(labelNode,view.getBoundingClientRect())
     // Multiple plain-text replacements may arrive together before the next animation frame.
@@ -2603,6 +2624,95 @@
     }
   },passive)
 
+  // Use the same grid + coordinate agreement as the terrain recorder.
+  function portalCenter() {
+    if (!board?.isConnected || !view?.contains(board)) return
+    const r=view.getBoundingClientRect()
+    if (!r.width || !r.height) return
+    const frame=project({layout:layout(),selection:[r.width,r.height],items:[]})
+    if (!frame.reason && onBoard(frame.center)) return frame.center
+  }
+  function onBoard(p) {
+    return Array.isArray(p)&&p.length===2&&p.every(Number.isInteger)&&
+      p[0]>=0&&p[0]<=1000&&p[1]>=-499&&p[1]<=500
+  }
+  function savePortal(direction,at) {
+    const id='portal-'+Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('')
+    const event={id,direction,at}
+    portalEvents.set(id,event)
+    metrics.portals.push({...event,elapsedMs:elapsed()})
+    crossingIntent=null
+    outside=direction==='PortalExit'
+    resetTracking()
+    current=previous=priorView=last=null
+    synced=false
+    signature=''
+    dirty=true
+    series++
+    persist()
+    enqueueCloud([],[],[event])
+    renderStatus('Enter/Exit saved at '+keyOf(at)+'. '+(outside?'Waiting for entry.':'Recording inside.'))
+  }
+  function armPortal(direction) {
+    const from=portalCenter() || (!outside && synced && current?.center)
+    if (!from && direction==='PortalExit') {
+      renderStatus('Wait for an aligned Labyrinth position before leaving.')
+      return
+    }
+    crossingIntent={direction,from,board,until:Date.now()+15000}
+    renderStatus('Waiting for portal transfer…')
+  }
+  document.addEventListener('click',e=>{
+    if (!recording || e.target===host || !(e.target instanceof Element)) return
+    const el=e.target.closest('button,a,[role=button],[data-portal-action],input[type=submit],input[type=button]')
+    if (!el || el.closest('[role=log],[contenteditable],[aria-disabled=true]')) return
+    const clean=s=>s?.trim().toLowerCase().replace(/\s+/g,' ').replace(/[.!?]+$/,'')||''
+    const action=clean(el.dataset.portalAction||el.getAttribute('aria-label')||el.textContent||el.value||el.title)
+    if (/^(cancel|no|stay|back|close)$/.test(action)) { crossingIntent=null; return }
+    const dialog=el.closest('dialog,[role=dialog],.modal,.ui-dialog')
+    const confirm=/^(yes|ok|confirm|enter|exit|leave|use|continue|travel)$/.test(action)
+    const prompt=confirm && dialog ? clean(dialog.textContent) : ''
+    const text=prompt||action
+    if (text.length>300) return
+    const named=/\b(enter|leave|exit) (?:the )?(?:christmas town )?labyrinth\b/.exec(text)
+    const generic=/^(?:use|enter|exit|go through|travel through) (?:the )?portal$/.test(action) ||
+      /\b(?:use|enter|exit|go through|travel through) (?:this |the )?portal\b/.test(prompt)
+    if (!named && !generic) return
+    armPortal((named?named[1]==='enter':outside)?'PortalEntry':'PortalExit')
+  },true)
+  function checkPortal() {
+    const intent=crossingIntent
+    if (intent && Date.now()>intent.until) {
+      crossingIntent=null
+      renderStatus('Portal transfer unconfirmed. Check Enter/Exit controls.')
+    } else if (intent) {
+      const next=portalCenter()
+      if (!next) return true
+      const changed=intent.from && keyOf(next)!==keyOf(intent.from)
+      const jump=changed && next.some((n,i)=>Math.abs(n-intent.from[i])>1)
+      if (jump || (board!==intent.board && (changed || !intent.from))) {
+        savePortal(intent.direction,intent.direction==='PortalEntry'?next:intent.from)
+      } else {
+        // Walking after a cancelled prompt must not accumulate into a jump.
+        if (!changed) return true
+        crossingIntent=null
+      }
+    }
+    return outside
+  }
+  $('armTransfer').onclick=()=>{
+    if (!recording) return
+    armPortal(outside?'PortalEntry':'PortalExit')
+    hide(true)
+  }
+  $('entryHere').onclick=()=>{
+    if (!recording || !outside) return
+    const at=portalCenter()
+    if (!at) return renderStatus('Wait for an aligned Labyrinth coordinate.')
+    savePortal('PortalEntry',at)
+    tick(true)
+  }
+
   function capture(force=false) {
     if (!recording) return
     const now=performance.now()
@@ -2630,6 +2740,7 @@
       renderStatus('Map out of view. Recording will resume when visible.')
       return
     }
+    if ((outside || crossingIntent) && checkPortal()) return
     const bounds=[r.width,r.height,b.width,b.height,innerWidth,innerHeight].join()
     if (pending!==null && bounds!==pending) {
       resetTracking()
@@ -2721,8 +2832,12 @@
     hide(false)
     renderStatus(message+' '+samples.length+' samples.')
   }
-  $('start').onclick=()=>{
+  $('start').onclick=()=>startRecording(false)
+  $('outside').onclick=()=>startRecording(true)
+  function startRecording(fromOutside) {
     if (recording || samples.length) return
+    outside=fromOutside
+    crossingIntent=null
     baseline=known()
     current=previous=null
     synced=false
@@ -2730,10 +2845,11 @@
     revisitKeys=new Set(coordinateOnly)
     liveTrail=newTrail()
     session={motion:newMotion(),revisited:[],accepted:0,held:0,recovered:0,newObjects:0,gaps:[]}
-    metrics={intentChanges:[],noMotion:[],skippedScans:0,fastChecks:0,version:'5.1.0',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
+    metrics={portals:[],intentChanges:[],noMotion:[],skippedScans:0,fastChecks:0,version:'5.2.0',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
       crossings:[],passes:[],coordinateUpdates:[],graphicUpdates:[],scans:0}
     area.hidden=true
     recording=true
+    if (outside) renderStatus('Outside · waiting for Labyrinth entry.')
     refreshPublished()
     cloud.check=setInterval(refreshPublished,60000)
     started=performance.now()

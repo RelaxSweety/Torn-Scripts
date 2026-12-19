@@ -11,10 +11,13 @@ def migrate(path):
     tiles, markers = {}, {'exits': []}
     for el in root.iter():
         tag = el.tag.split('}')[-1]
-        if tag == 'text' and el.text in ('S','P'):
+        if tag == 'text' and el.text in ('S','P','↔'):
             x = round((int(el.get('x'))-139)/18)+340
             y = 365+round((1194-int(el.get('y')))/18)
-            markers['start' if el.text == 'S' else 'latest'] = [x,y]
+            if el.text=='P': markers['latest']=[x,y]
+            else:
+                markers.setdefault('start',[x,y])
+                markers.setdefault('portals',[]).append([x,y])
         elif tag == 'rect' and el.get('fill') != '#111923':
             dx, dy = int(el.get('x'))-137, 1180-int(el.get('y'))
             if dx%18 or dy%18 or el.get('width')!='17' or el.get('height')!='17':
@@ -27,7 +30,7 @@ def migrate(path):
                 markers['exits'].append([x,y])
             tiles[x,y] = [x,y,kind,None,0,dict(wall=False,corridor=True,obstacle=False).get(kind),
                           [],'uncertain' if kind in ('unknown','possibleExit') else 'preliminary']
-    if not tiles or len(markers)!=3:
+    if not tiles or len(markers)!=4:
         raise ValueError('Incomplete legacy map')
     return dict(version=1, markers=markers, assets={}, conflicts=[], tiles=sorted(tiles.values()))
 
@@ -58,11 +61,14 @@ def export(data):
         if x%5==0: lines.append(f'<text x="{pos(x,top)[0]}" y="{oy+25}">{x}</text>')
     for y in sorted(set(ys)):
         if y%5==0: lines.append(f'<text x="{ox+15}" y="{pos(left,y)[1]+13}">{y}</text>')
-    for key,label in [('start','S'),('latest','P')]:
-        a,b=pos(*data['markers'][key])
-        lines.append(f'<text x="{a+2}" y="{b+14}" font-size="15" fill="#ff4545">{label}</text>')
+    for point in data['markers'].get('portals',[data['markers']['start']]):
+        a,b=pos(*point)
+        lines.append(f'<circle cx="{a+8}" cy="{b+8}" r="11" fill="#78e4c5"/>')
+        lines.append(f'<text x="{a+2}" y="{b+14}" font-size="15" font-weight="bold" fill="#09151f">↔</text>')
+    a,b=pos(*data['markers']['latest'])
+    lines.append(f'<text x="{a+2}" y="{b+14}" font-size="15" fill="#ff4545">P</text>')
     lines.extend([f'<text x="{ox+40}" y="{oy+h-110}">Light: corridor · Dark gray: wall · Gold: obstacle · Purple: uncertain</text>',
-                  f'<text x="{ox+40}" y="{oy+h-85}">S: start · P: latest position · Green: possible exit · Background: unmapped</text>',
+                  f'<text x="{ox+40}" y="{oy+h-85}">↔ Enter/Exit · P: latest position · Green: possible exit · Background: unmapped</text>',
                   '</g></svg>'])
     return '\n'.join(lines)+'\n'
 

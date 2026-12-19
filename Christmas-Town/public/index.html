@@ -15,13 +15,14 @@
 <div class="menu">
 <strong>Map layers</strong>
 <label><input type="checkbox" id="legend" checked>Map key</label>
-<label><input type="checkbox" id="start" checked>Start</label>
+<label><input type="checkbox" id="portals" checked>Enter/Exit portals</label>
 <label><input type="checkbox" id="exits" checked>Possible exits</label>
 <label><input type="checkbox" id="latest">Last published position</label>
-<label><input type="checkbox" id="coords">Coordinates</label>
+<label><input type="checkbox" id="axes">Grid axis labels</label>
+<label><input type="checkbox" id="coords">Tile coordinates</label>
 <label><input type="checkbox" id="uncertain">Uncertainty</label>
 <label><input type="checkbox" id="walk">Walkability symbols</label>
-<p>Amber outlines mark preliminary or uncertain tiles. Red marks a conflict. A line means walkable and a cross means blocked.</p>
+<p>Tap Enter/Exit to cycle through recorded portals. Amber outlines mark preliminary or uncertain tiles. Red marks a conflict. A line means walkable and a cross means blocked.</p>
 <span id="date">Checking for updates…</span>
 </div></details>
 </header>
@@ -32,7 +33,7 @@
 <footer>
 <div class="info"><span id="cell" aria-live="polite">Tap a tile for details</span><output role="status"></output><span>North ↑</span></div>
 <nav>
-<button id="goStart"><svg viewBox="0 0 24 24"><path d="M5 21V4q4-2 7 0t7 0v10q-4 2-7 0t-7 0"/></svg>Start</button>
+<button id="goPortal" title="Go to the next Enter/Exit portal"><svg viewBox="0 0 24 24"><path d="M2 12h20M8 6l-6 6 6 6m8-12 6 6-6 6"/></svg>Enter/Exit</button>
 <button id="fit" aria-label="Reset view">Fit map</button>
 <button id="minus" aria-label="Zoom out">−</button><button id="plus" aria-label="Zoom in">+</button>
 </nav></footer></body></html>
