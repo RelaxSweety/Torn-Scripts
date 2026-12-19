@@ -71,8 +71,15 @@ async function run(browser,mobile){
   },[dx,dy])
   await page.evaluate(async()=>{
     const images=[...document.querySelectorAll('#tiles img')]
-    for(const img of images) img.src=img.src.split('?')[0]+'?secret=changed'
-    await Promise.all(images.map(img=>img.decode()))
+    // Decode the fixture before the atomic board update. A slow image reload
+    // can otherwise yield an extra, legitimately incomplete diagnostic sample.
+    const replacements=images.map(img=>{
+      const next=new Image()
+      next.src=img.src.split('?')[0]+'?secret=changed'
+      return next
+    })
+    await Promise.all(replacements.map(img=>img.decode()))
+    images.forEach((img,i)=>{img.src=replacements[i].src})
     document.querySelector('#coords').innerHTML='Position: <span>X = 341</span><span>Y = 365</span>'
     document.querySelector('#readout').textContent='364,435'
     document.querySelector('#board').style.left='-10770px'
