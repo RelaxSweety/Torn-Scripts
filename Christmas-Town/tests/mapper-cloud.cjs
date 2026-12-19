@@ -1,0 +1,69 @@
+// This test requires an isolated local Wrangler instance with the schema installed.
+const {chromium}=require('playwright')
+const assert=require('node:assert/strict')
+const fs=require('node:fs')
+const {execFileSync}=require('node:child_process')
+const script=fs.readFileSync('userscripts/render-probe.user.js','utf8')
+const site='http://127.0.0.1:8794'
+async function run(browser){
+  const page=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true})
+  page.setDefaultTimeout(9000)
+  const errors=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  let interrupted=true,received=[]
+  await page.exposeFunction('sendLocal',async(body,headers)=>{
+    const {rows}=JSON.parse(JSON.parse(body).message)
+    assert(!/https:|secret|samples|movement|token/.test(body))
+    if(rows.length && interrupted) return {status:503}
+    const response=await fetch(site+'/observations',{method:'POST',headers,body})
+    if(response.ok) received.push(...rows)
+    return {status:response.status,responseText:await response.text()}
+  })
+  await page.route('**/*',r=>r.fulfill({contentType:'text/html',body:`
+    <meta name="viewport" content="width=device-width">
+    <div style="width:330px">363,435</div>
+    <div style="position:relative;overflow:hidden;width:330px;height:330px">
+      <div style="position:absolute;left:-10740px;top:-1800px;width:30030px;height:30000px;z-index:200">
+      <img style="position:absolute;left:10800px;top:1950px;width:30px;height:30px" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='30' height='30'/%3E">
+      </div>
+    </div>`}))
+  async function open(){
+    await page.goto('https://www.torn.com/page.php?sid=christmasTown')
+    await page.evaluate(()=>{
+      window.PDA_httpPost=(url,body,headers)=>window.sendLocal(body,headers)
+      window.PDA_httpGet=async()=>({status:503})
+    })
+    await page.addScriptTag({content:script})
+    await page.click('#open')
+    await page.click('#cloud summary')
+  }
+  await open()
+  await page.click('#cloudToggle')
+  await page.getByText(/Awaiting owner approval/).waitFor()
+  const code=await page.textContent('#deviceCode')
+  assert.match(code,/^[0-9a-f]{24}$/)
+  await page.click('#start')
+  await page.waitForTimeout(500)
+  if(!await page.isVisible('#stop')) await page.click('#open')
+  await page.click('#stop')
+  await page.click('#cloudSend')
+  await page.getByText(/1 queued/).waitFor()
+  assert.equal(received.length,0)
+  execFileSync(process.env.WRANGLER,['d1','execute','christmas-town-labyrinth','--local','--command',
+    "INSERT INTO devices(id) VALUES('"+code+"')"],{stdio:'ignore'})
+  await page.click('#cloudSend')
+  await page.getByText(/Upload interrupted/).waitFor()
+  interrupted=false
+  await open()
+  await page.getByText(/all queued records sent/).waitFor()
+  assert.equal(await page.textContent('#deviceCode'),code)
+  assert.deepEqual(received,[[363,435,'',1,1,'Visit']])
+  await page.click('#cloudToggle')
+  await page.getByText(/Paused/).waitFor()
+  assert.deepEqual(errors,[])
+  console.log('Mobile recording, device approval, interrupted upload, reload and signed D1 sync passed')
+}
+;(async()=>{
+  const b=await chromium.launch({executablePath:process.env.CHROMIUM||'/usr/bin/chromium'})
+  try {await run(b)} finally {await b.close()}
+})().catch(e=>{console.error(e);process.exitCode=1})

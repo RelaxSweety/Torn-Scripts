@@ -41,7 +41,7 @@ async function run(browser){
   await refresh()
   assert.equal((await local()).network.state,'offline')
   await page.evaluate(({sha,map})=>{
-    window.PDA_httpGet=async url=>({status:200,responseText:JSON.stringify(url.includes('api.github.com')?[{sha}]:map)})
+    window.PDA_httpGet=async url=>({status:200,responseText:JSON.stringify(url.includes('workers.dev')?{sha,map}:url.includes('api.github.com')?[{sha}]:map)})
   },{sha,map})
   await refresh()
   const pda=await local()
@@ -58,12 +58,12 @@ async function run(browser){
   await refresh()
   const worker=await local()
   assert.equal(worker.network.source,'Worker')
-  assert.equal(worker.network.attempts[0].status,429)
+  assert.equal(worker.network.attempts[0].status,200)
   assert(!JSON.stringify(worker.network).includes('PRIVATE'))
   await page.evaluate(({sha,map})=>{
     delete window.GM_xmlhttpRequest
     window.GM={xmlHttpRequest:async({url})=>url.includes('raw.githubusercontent.com')?
-      {status:503}:{status:200,responseText:JSON.stringify(url.includes('workers.dev')?{sha:'2'.repeat(40),map}:[{sha}])}}
+      {status:503}:{status:200,responseText:JSON.stringify(url.includes('workers.dev')?{sha:'invalid',map}:[{sha}])}}
   },{sha,map})
   await refresh()
   const stale=await local()

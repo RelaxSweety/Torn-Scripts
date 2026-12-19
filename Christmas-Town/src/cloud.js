@@ -1,0 +1,60 @@
+import {validate} from '../public/schema.js'
+
+const encode=s=>new TextEncoder().encode(s)
+const hex=b=>Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,'0')).join('')
+const bytes=s=>Uint8Array.from(atob(s),v=>v.charCodeAt(0))
+const labels=['Unclassified','Corridor','Wall','Obstacle','Floor','Water','Decoration','Entrance','Exit','Possible exit']
+const coord=n=>Number.isInteger(n)&&Math.abs(n)<=100000
+function valid(row) {
+  if(!Array.isArray(row)||row.length!==6) return false
+  const [x,y,id,w,h,label]=row
+  return coord(x)&&coord(y)&&[w,h].every(n=>Number.isInteger(n)&&n>0&&n<=1000)&&
+    (id==='' ? w===1&&h===1&&['Visit','Step'].includes(label) :
+     typeof id==='string'&&/^img-[0-9a-f]{16}$/.test(id)&&labels.includes(label))
+}
+
+export async function liveMap(db) {
+  const {sha,updated,document}=await db.prepare('SELECT sha,updated,document FROM publication WHERE slot=1').first()
+  if(!/^[a-f0-9]{40}$/.test(sha)) throw Error('Missing revision')
+  return {sha,updated,base:'https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/'+sha+'/Christmas-Town/',map:validate(JSON.parse(document))}
+}
+
+export async function ingest(request,env,headers) {
+  const reply=(status,result={})=>Response.json(result,{status,headers})
+  try {
+    if(env.UPLOAD_LIMIT && !(await env.UPLOAD_LIMIT.limit({key:request.headers.get('CF-Connecting-IP')||'local'})).success) return reply(429)
+    if(!/^application\/json\b/i.test(request.headers.get('Content-Type')||'')) return reply(415)
+    const length=Number(request.headers.get('content-length'))
+    if(length>16384) return reply(413)
+    let rows,id
+    try {
+      const reader=request.body.getReader()
+      let size=0
+      const chunks=[]
+      while(true) {
+        const {value,done}=await reader.read()
+        if(done) break
+        size+=value.byteLength
+        if(size>16384) {await reader.cancel();return reply(413)}
+        chunks.push(value)
+      }
+      const {key,signature,message}=await new Response(new Blob(chunks)).json()
+      const data=JSON.parse(message)
+      if(data.scope!=='christmas-town-labyrinth/v1'||!Number.isSafeInteger(data.at)||Math.abs(Date.now()-data.at)>300000) return reply(400)
+      rows=data.rows
+      if(!Array.isArray(rows)||rows.length>80||!rows.every(valid)) return reply(400)
+      const raw=bytes(key)
+      const publicKey=await crypto.subtle.importKey('raw',raw,{name:'ECDSA',namedCurve:'P-256'},false,['verify'])
+      if(!await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},publicKey,bytes(signature),encode(message))) return reply(401)
+      id=hex(await crypto.subtle.digest('SHA-256',raw)).slice(0,24)
+    } catch {return reply(400)}
+    const db=env.LABYRINTH
+    if(!await db.prepare('SELECT 1 FROM devices WHERE id=? AND active=1').bind(id).first()) return reply(403)
+    // Retries and replays are idempotent. No raw request or signature is stored.
+    if(rows.length) await db.prepare(`INSERT OR IGNORE INTO observations(device,x,y,fingerprint,width,height,kind)
+      SELECT ?,json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]'),
+      json_extract(value,'$[3]'),json_extract(value,'$[4]'),json_extract(value,'$[5]') FROM json_each(?)`)
+      .bind(id,JSON.stringify(rows)).run()
+    return reply(200,{accepted:rows.length,device:id})
+  } catch {return reply(503)}
+}

@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Christmas Town — Map rendering probe
 // @namespace    https://github.com/RelaxSweety/Torn-Scripts
-// @version      4.7.0
+// @version      5.0.0
 // @updateURL    https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
 // @downloadURL  https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
-// @description  Automatic Mapper v4.7 for the Labyrinth. Compare local observations with GitHub and export diagnostics.
+// @description  Automatic Mapper v5.0 for the Labyrinth. Optional signed D1 uploads, coverage and private diagnostic exports.
 // @match        https://www.torn.com/*
 // @match        https://torn.com/*
 // @run-at       document-idle
@@ -64,10 +64,19 @@
     </style>
     <div id="highlights"></div><button id="open">Mapper</button>
     <section hidden>
-      <b>Labyrinth · Automatic Mapper v4.7</b>
-      <p id="status" role="status">Only start inside the Labyrinth. Observations stay on this device.</p>
+      <b>Labyrinth · Automatic Mapper v5.0</b>
+      <p id="status" role="status">Only start inside the Labyrinth. Diagnostics stay local. Check Cloud sync for upload status.</p>
       <button id="start">Start recording</button><button id="stop" disabled>Stop recording</button>
       <button id="hide">Minimize</button>
+      <details id="cloud"><summary>Cloud sync · private review</summary>
+        <p>Enable to queue new aligned visits, tile fingerprints and labels for owner review. Diagnostics, images and game credentials stay local.</p>
+        <button id="cloudToggle" disabled>Enable uploads</button><button id="cloudSend" disabled>Sync now</button>
+        <p id="cloudStatus" role="status">Off · local recording only</p>
+        <div>Public pairing code</div><b id="deviceCode" style="user-select:all"></b>
+        <button id="copyCode" disabled>Copy code</button>
+        <p>Send this public code to the map owner for approval. This site's scripts can access its browser storage. Use a trusted device.</p>
+        <button id="cloudHistory" disabled>Include existing local map</button>
+      </details>
       <p id="summary"></p>
       <button id="bundle" disabled>Export everything</button><button id="viewBundle" disabled>View combined JSON</button>
       <small>Private backup with movement history. Stop recording first.</small>
@@ -140,9 +149,9 @@
         <button id="pendingFile">Export unresolved observations</button>
       </details>
       <details id="connection"><summary>Connection diagnostics</summary><p id="network"></p></details>
-      <button id="refresh">Check GitHub</button>
+      <button id="refresh">Check map</button>
       <details><summary>Import observations</summary>
-        <p>Merge a map, combined export or mapped v4 diagnostic recording. Existing labels take priority. Stop recording first.</p>
+        <p>Merge a map, combined export or mapped v4 or v5 diagnostic recording. Existing labels take priority. Stop recording first.</p>
         <input id="file" type="file" accept=".json,application/json" aria-label="Import observations">
         <p id="importStatus" role="status"></p>
       </details>
@@ -557,7 +566,7 @@
   const repo='RelaxSweety/Torn-Scripts'
   const path='Christmas-Town/data/map.json'
   const objects=new Map(), positions=new Set(), anchors=new Set()
-  let published=null, revision=null, sourceStatus='GitHub · unchecked', storageWarning=''
+  let published=null, revision=null, sourceStatus='D1 · unchecked', storageWarning=''
   let current=null, synced=false, baseline=new Set(), previous=null, session=null
   const keyOf=pair=>pair.join(',')
   const parseKey=key=>key.split(',').map(Number)
@@ -700,6 +709,159 @@
 
   const cacheKey=storageKey+'.published'
   const workerURL='https://christmas-town-map.tuserver.workers.dev/map.json'
+  // Device signing key and outbox live in IndexedDB, outside all export formats.
+  const cloud={on:false,ready:false,busy:false,seen:new Set(),delay:3000}
+  const cloudText=text=>{ $('cloudStatus').textContent=text }
+  const encode64=buffer=>btoa(String.fromCharCode(...new Uint8Array(buffer)))
+  function storeRequest(name,mode,fn) {
+    return new Promise((resolve,reject)=>{
+      const tx=cloud.db.transaction(name,mode)
+      const result=fn(tx.objectStore(name))
+      tx.oncomplete=()=>resolve(result?.result)
+      tx.onabort=tx.onerror=()=>reject(Error('Local storage'))
+    })
+  }
+  function cloudControls(){
+    $('cloudToggle').textContent=cloud.on?'Pause uploads':'Enable uploads'
+    $('cloudSend').disabled=$('cloudHistory').disabled=!cloud.on
+    $('deviceCode').textContent=cloud.code||''
+    $('copyCode').disabled=!cloud.code
+  }
+  function planUpload(ms) {
+    clearTimeout(cloud.timer)
+    if(cloud.on) cloud.timer=setTimeout(()=>{cloud.timer=0;sendCloud()},ms)
+  }
+  async function initCloud() {
+    cloud.db=await new Promise((resolve,reject)=>{
+      const req=indexedDB.open('ct-labyrinth-v5',1)
+      req.onupgradeneeded=()=>{req.result.createObjectStore('outbox');req.result.createObjectStore('settings')}
+      req.onsuccess=()=>resolve(req.result)
+      req.onerror=reject
+    })
+    cloud.on=!!await storeRequest('settings','readonly',s=>s.get('enabled'))
+    if(cloud.on) await connectCloud()
+    cloudControls()
+    $('cloudToggle').disabled=false
+  }
+  async function connectCloud() {
+    const algorithm={name:'ECDSA',namedCurve:'P-256'}
+    const keys=await storeRequest('settings','readonly',s=>s.get('keys'))
+    if(!keys) {
+      const next=await crypto.subtle.generateKey(algorithm,false,['sign','verify'])
+      await storeRequest('settings','readwrite',s=>s.add(next,'keys'))
+    }
+    cloud.keys=keys||await storeRequest('settings','readonly',s=>s.get('keys'))
+    const raw=await crypto.subtle.exportKey('raw',cloud.keys.publicKey)
+    cloud.key=encode64(raw)
+    cloud.code=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',raw)),b=>b.toString(16).padStart(2,'0')).join('').slice(0,24)
+    cloud.ready=false
+    cloudText('Checking device…')
+    planUpload(50)
+  }
+  async function postCloud(rows) {
+    const url=new URL('/observations',workerURL).href
+    const message=JSON.stringify({scope:'christmas-town-labyrinth/v1',at:Date.now(),rows})
+    const signature=await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},cloud.keys.privateKey,new TextEncoder().encode(message))
+    const body=JSON.stringify({key:cloud.key,signature:encode64(signature),message})
+    const headers={'Content-Type':'application/json'}
+    const gm=typeof GM_xmlhttpRequest==='function'?GM_xmlhttpRequest:
+      typeof GM!=='undefined' && typeof GM.xmlHttpRequest==='function'?GM.xmlHttpRequest.bind(GM):null
+    let timeout
+    try {
+      const response=await Promise.race([
+        typeof PDA_httpPost==='function'?PDA_httpPost(url,body,headers):
+        gm?new Promise((resolve,reject)=>{
+          const r=gm({method:'POST',url,headers,data:body,anonymous:true,redirect:'error',timeout:12000,
+            onload:resolve,onerror:reject,ontimeout:reject,onabort:reject})
+          r?.then?.(resolve,reject)
+        }):fetch(url,{method:'POST',body,headers,credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'}),
+        new Promise((_,reject)=>{timeout=setTimeout(reject,15000)})
+      ])
+      if(Number(response.status)===403) return false
+      if(Number(response.status)!==200) throw Error()
+      const result=JSON.parse(response.responseText??await response.text())
+      if(result.accepted!==rows.length||result.device!==cloud.code) throw Error()
+      return true
+    } finally {clearTimeout(timeout)}
+  }
+  async function sendCloud() {
+    if(!cloud.on||cloud.busy||!cloud.keys) return
+    cloud.busy=true
+    try {
+      if(!await storeRequest('settings','readonly',s=>s.get('enabled'))) {
+        cloud.on=false;cloudControls();return
+      }
+      const count=await storeRequest('outbox','readonly',s=>s.count())
+      const keys=cloud.ready?await storeRequest('outbox','readonly',s=>s.getAllKeys(null,80)):[]
+      if((!cloud.ready||keys.length) && !await postCloud(keys.map(k=>JSON.parse(k)))) {
+        cloud.ready=false
+        cloudText('Awaiting owner approval · '+count+' queued. Share only the public code below.')
+        planUpload(60000)
+        return
+      }
+      cloud.ready=true
+      if(keys.length) await storeRequest('outbox','readwrite',s=>{for(const k of keys) s.delete(k)})
+      cloud.delay=3000
+      const left=await storeRequest('outbox','readonly',s=>s.count())
+      cloudText('Connected · '+(left?left+' queued':'all queued records sent'))
+      if(left) planUpload(2000)
+    } catch {
+      cloudText('Upload interrupted · retrying automatically')
+      cloud.delay=Math.min(120000,cloud.delay*2)
+      planUpload(cloud.delay)
+    } finally {
+      cloud.busy=false
+      if(!cloud.on) cloudText('Paused · queued records retained')
+    }
+  }
+  function enqueueCloud(points,items) {
+    if(!cloud.on||!cloud.keys) return
+    const rows=new Set()
+    for(const key of points) rows.add(JSON.stringify([...parseKey(key),'',1,1,stepped.has(key)?'Step':'Visit']))
+    for(const o of items) {
+      if(!o||temporary(o)||uncertain(o)||o.relocated||!validId(o.id)||!(o.views>=2||classification(o)!=='Unclassified')) continue
+      rows.add(JSON.stringify([o.x,o.y,o.id,o.w,o.h,classification(o)]))
+    }
+    const fresh=[...rows].filter(k=>!cloud.seen.has(k))
+    if(!fresh.length) return
+    if(cloud.ready) cloudText('Connected · saving observations…')
+    for(const k of fresh) cloud.seen.add(k)
+    storeRequest('outbox','readwrite',s=>{for(const k of fresh) s.put(1,k)}).then(()=>{
+      if(cloud.ready&&!cloud.timer) planUpload(2500)
+    }).catch(()=>{
+      for(const k of fresh) cloud.seen.delete(k)
+      cloudText('Queue storage failed · export a local backup')
+    })
+  }
+  $('cloudToggle').onclick=async()=>{
+    $('cloudToggle').disabled=true
+    try {
+      const on=!cloud.on
+      await storeRequest('settings','readwrite',s=>s.put(on,'enabled'))
+      cloud.on=on
+      if(on) await connectCloud()
+      else {clearTimeout(cloud.timer);cloud.timer=0;cloudText('Paused · queued records retained')}
+    } catch { cloud.on=false;cloudText('Device storage unavailable · use local export') }
+    cloudControls()
+    $('cloudToggle').disabled=false
+  }
+  $('copyCode').onclick=async()=>{
+    if(!cloud.code) return
+    try {
+      await navigator.clipboard.writeText(cloud.code)
+      $('copyCode').textContent='Copied'
+      setTimeout(()=>{$('copyCode').textContent='Copy code'},2000)
+    } catch {prompt('Copy public pairing code',cloud.code)}
+  }
+  $('cloudSend').onclick=()=>planUpload(0)
+  $('cloudHistory').onclick=()=>{
+    if(!cloud.on||!confirm('Queue existing visits and eligible object fingerprints for private review?')) return
+    enqueueCloud(positions,objects.values())
+    planUpload(500)
+  }
+  window.addEventListener('online',()=>planUpload(500))
+  initCloud().catch(()=>cloudText('Device storage unavailable · local recording only'))
+
   const shaOK=value=>typeof value==='string' && /^[0-9a-f]{40}$/.test(value)
   let sync={state:'unchecked',attempts:[],lastGood:null}
 
@@ -724,7 +886,7 @@
     revision=null
     sync.state=published?'stale':'offline'
     sourceStatus=published?'STALE · '+sync.lastGood.sha.slice(0,8)+' · '+new Date(sync.lastGood.at).toLocaleString():
-      'GitHub unconfirmed · local only'
+      'Reference unconfirmed · local only'
   }
   try {
     const saved=JSON.parse(localStorage.getItem(cacheKey))
@@ -797,13 +959,19 @@
     $('refresh').disabled=true
     sync={state:'checking',attempts:[],lastGood:sync.lastGood}
     revision=null
-    sourceStatus=published?'Checking GitHub · cached coverage':'Checking GitHub…'
+    sourceStatus=published?'Checking D1 · cached coverage':'Checking D1…'
     showNetwork()
     updatePanel()
     let expected
     try {
-      let result, source='GitHub'
+      let result, source='Worker'
       try {
+        result=await readPublic('worker',workerURL+'?check='+Date.now(),data=>{
+          if (!shaOK(data.sha)) throw Error()
+          return {sha:data.sha,map:data.map,index:indexMap(data.map)}
+        })
+      } catch {
+        source='GitHub backup'
         expected=await readPublic('revision','https://api.github.com/repos/'+repo+'/commits?sha=main&path='+
           encodeURIComponent(path)+'&per_page=1&check='+Date.now(),rows=>{
           if (!shaOK(rows?.[0]?.sha)) throw Error()
@@ -811,12 +979,6 @@
         })
         result=await readPublic('map','https://raw.githubusercontent.com/'+repo+'/'+expected+'/'+path,
           map=>({sha:expected,map,index:indexMap(map)}))
-      } catch {
-        source='Worker'
-        result=await readPublic('worker',workerURL+'?check='+Date.now(),data=>{
-          if (!shaOK(data.sha) || (expected && data.sha!==expected)) throw Error()
-          return {sha:data.sha,map:data.map,index:indexMap(data.map)}
-        })
       }
       published=result.index
       revision=result.sha
@@ -940,7 +1102,7 @@
   // Re-project historical observations using the same alignment checks as live capture.
   // A recovered sample also needs a matching recorded numeric label within the buffer.
   function replay(data) {
-    if (!Array.isArray(data.samples) || (data.adaptive?.version && !data.adaptive.version.startsWith('4.'))) throw Error()
+    if (!Array.isArray(data.samples) || (data.adaptive?.version && !['4','5'].includes(data.adaptive.version.split('.')[0]))) throw Error()
     const points=new Set(),walks=new Set(),byKey=new Map(),pending=new Set()
     const labels=new Set()
     for (const {position,at} of data.adaptive?.coordinateUpdates||[]) {
@@ -1010,6 +1172,7 @@
       if (distance===1) {
         stepped.add(keyOf(previous.center))
         stepped.add(keyOf(center))
+        enqueueCloud([keyOf(previous.center)],[])
         scheduleWrite()
       }
       if (distance>1) session.gaps.push({from:previous.center,to:center,elapsedMs:data.elapsedMs})
@@ -1064,6 +1227,11 @@
       if (!temporary(o)) anchors.add(keyOf([o.x,o.y]))
       session.newObjects++
     }
+    if(cloud.on) {
+      cloud.liveIds??=new Set()
+      for(const o of sightings) cloud.liveIds.add(objectKey(o))
+      enqueueCloud([here],sightings.map(o=>objects.get(objectKey(o))))
+    }
     data.mapping={state:'aligned',center,observations:sightings.length}
     if (before!==positions.size+objects.size) scheduleWrite()
   }
@@ -1091,7 +1259,7 @@
     }
     for (const key of positions) {
       const cell=published?.get(key)
-      if (cell?.walk===false) flag(key,'Visited position marked blocked in GitHub')
+      if (cell?.walk===false) flag(key,'Visited position marked blocked on map')
       if (cell?.status==='conflict') flag(key,'Published conflict')
     }
     for (const o of objects.values()) {
@@ -1308,7 +1476,7 @@
       issues.size+' coordinates to review · '+candidates.length+' proposed additions',
       reviewData().layers.length+' co-visible stacks · '+positions.size+' aligned visits',
       stepped.size+' walked · '+coordinateOnly.size+' pending · '+readiness().possibleBarriers.length+' possible barriers',
-      revision?'Base '+revision.slice(0,8):'Check GitHub to enable terrain suggestions.'].join('\n')
+      revision?'Base '+revision.slice(0,8):'Check map to enable terrain suggestions.'].join('\n')
     const selected=$('issue').value
     $('issue').replaceChildren()
     for (const [key,reasons] of issues) $('issue').add(new Option(key+' · '+[...reasons][0],key))
@@ -1734,6 +1902,7 @@
   $('asset').onchange=()=>describeAsset()
   $('placement').onchange=describePlacement
   function saveLabels() {
+    if(cloud.on) enqueueCloud([],Array.from(objects.values()).filter(o=>o.id===$('asset').value && cloud.liveIds?.has(objectKey(o))))
     rebuildAnchors()
     baseline=known()
     persist()
@@ -1829,7 +1998,7 @@
   function combinedReport() {
     inferLibrary()
     // Append compact diagnostic samples directly to avoid inflating them into a second object graph.
-    const fields={format:'ct-labyrinth-bundle/1',version:'4.7.0',readiness:readiness(),evidence:evidenceReview()}
+    const fields={format:'ct-labyrinth-bundle/1',version:'5.0.0',readiness:readiness(),evidence:evidenceReview()}
     return JSON.stringify(fields).slice(0,-1)+',"map":'+localReport()+',"catalogue":'+assetReport()+
       ',"publication":'+publicationReport()+',"unresolved":'+unresolvedReport()+
       ',"diagnostics":'+(samples.length?report():'null')+'}'
@@ -1914,6 +2083,9 @@
     if (recording || !confirm('Erase all local Labyrinth observations on this site? Recording diagnostics will remain.')) return
     try {
       localStorage.removeItem(storageKey)
+      cloud.seen.clear()
+      cloud.liveIds?.clear()
+      if(cloud.db) storeRequest('outbox','readwrite',s=>s.clear()).catch(()=>cloudText('Could not erase queued records'))
       importedMotion=null
       stepped.clear()
       stalled.clear()
@@ -2379,6 +2551,8 @@
   function finish(message) {
     recording=false
     clearInterval(timer)
+    if(cloud.ready && cloud.delay===3000) planUpload(200)
+    clearInterval(cloud.check)
     clearTimeout(settleTimer)
     cancelAnimationFrame(raf)
     raf=until=0
@@ -2396,11 +2570,12 @@
     revisitKeys=new Set(coordinateOnly)
     liveTrail=newTrail()
     session={motion:newMotion(),revisited:[],accepted:0,held:0,recovered:0,newObjects:0,gaps:[]}
-    metrics={intentChanges:[],noMotion:[],skippedScans:0,fastChecks:0,version:'4.7.0',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
+    metrics={intentChanges:[],noMotion:[],skippedScans:0,fastChecks:0,version:'5.0.0',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
       crossings:[],passes:[],coordinateUpdates:[],graphicUpdates:[],scans:0}
     area.hidden=true
     recording=true
     refreshPublished()
+    cloud.check=setInterval(refreshPublished,60000)
     started=performance.now()
     retryAt=0
     timer=setInterval(()=>{if (!raf) tick()},90)

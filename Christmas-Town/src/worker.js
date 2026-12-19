@@ -1,3 +1,4 @@
+import {liveMap,ingest} from './cloud.js'
 import snapshot from '../data/map.json' with {type:'json'}
 import {published} from '../public/source.js'
 
@@ -33,6 +34,11 @@ async function current(env) {
 export default {
   async fetch(request,env) {
     const path=new URL(request.url).pathname
+    const origin=request.headers.get('Origin')
+    const cors=['https://www.torn.com','https://torn.com'].includes(origin)?
+      {...headers,'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Headers':'Content-Type','Access-Control-Allow-Methods':'GET, POST, OPTIONS','Vary':'Origin'}:headers
+    if(path==='/observations' && request.method==='OPTIONS') return new Response(null,{status:204,headers:cors})
+    if(path==='/observations' && request.method==='POST') return ingest(request,env,cors)
     if(request.method!=='GET') return new Response(null,{status:405,headers})
     // Independent of GitHub availability and the refresh quota. Never a live revision.
     if(path==='/snapshot.json') return Response.json(snapshot,{headers})
@@ -45,9 +51,9 @@ export default {
     try {
       if(env.REFRESH_LIMIT && !(await env.REFRESH_LIMIT.limit({key:request.headers.get("CF-Connecting-IP") || "local"})).success)
         return Response.json({error:"Refresh limit reached"},{status:429,headers})
-      pending ??= current(env).finally(()=>{pending=null})
-      const {map,...revision}=await pending
-      return Response.json(path==='/revision'?revision:{...revision,map},{headers})
+      const {map,...revision}=await (env.LABYRINTH ? liveMap(env.LABYRINTH) :
+        (pending ??= current(env).finally(()=>{pending=null})))
+      return Response.json(path==='/revision'?revision:{...revision,map},{headers:cors})
     } catch (error) {
       console.warn('Map refresh failed',/^Upstream [a-z.]+ HTTP [0-9]{3}$/.test(error.message) ? error.message : error.name)
       retry=Math.max(retry,Date.now()+3000)
