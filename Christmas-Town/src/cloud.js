@@ -1,4 +1,4 @@
-import {publication} from './automatic.js'
+import {publication,publishPending} from './automatic.js'
 
 const encode=s=>new TextEncoder().encode(s)
 const hex=b=>Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,'0')).join('')
@@ -69,7 +69,7 @@ export async function ingest(request,env,headers,ctx) {
       json_extract(value,'$[3]'),json_extract(value,'$[4]'),json_extract(value,'$[5]') FROM json_each(?)`)
       .bind(id,JSON.stringify(terrain)).run()
     // A read will finish the same work if the background task is interrupted.
-    if(ctx && terrain.length) ctx.waitUntil(publication(db).catch(()=>console.warn('Terrain refresh deferred')))
+    if(ctx && terrain.length) ctx.waitUntil(publishPending(db).catch(()=>console.warn('Terrain refresh deferred')))
     const {stored}=await db.prepare(`SELECT (SELECT count(*) FROM observations WHERE device=?)
       +(SELECT count(*) FROM portal_events WHERE device=?) AS stored`).bind(id,id).first()
     return reply(200,{accepted:rows.length,device:id,stored})

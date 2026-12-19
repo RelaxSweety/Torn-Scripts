@@ -91,6 +91,23 @@ if __name__=='__main__':
         code=sys.argv[2].lower()
         if not re.fullmatch('[a-f0-9]{24}',code): raise SystemExit('Invalid device code')
         query('INSERT INTO devices(id,active) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET active=excluded.active',code,int(op=='approve'))
+    elif op=='status':
+        state=query("""SELECT p.sha,p.document,a.tiles,a.revision,a.updated,a.generation,a.applied,
+          a.base_sha,(SELECT count(*) FROM devices WHERE active=1) devices,
+          (SELECT count(*) FROM observations) observations,
+          (SELECT count(*) FROM portal_events) portalEvents
+          FROM publication p JOIN automatic_map a USING(slot) WHERE slot=1""")[0]
+        base=json.loads(state.pop('document'))['tiles']
+        patch=json.loads(state.pop('tiles'))
+        current=state.pop('base_sha')==state['sha'] and state['generation']==state['applied']
+        state.update(baselineCells=len(base),pending=not current)
+        if current:
+            cells={tuple(t[:2]):t for t in base+patch}
+            state.update(liveCells=len(cells),addedCells=len(cells)-len(base),
+                upgradedCells=len(base)+len(patch)-len(cells),
+                verifiedCells=sum(t[7]=='verified' for t in cells.values()))
+        print(json.dumps(state,indent=2))
+        sys.exit(0)
     elif op=='terrain':
         pub=query('SELECT sha,document FROM publication WHERE slot=1')[0]
         rows=query('SELECT DISTINCT x,y,fingerprint,width,height,kind FROM observations')
@@ -99,5 +116,5 @@ if __name__=='__main__':
     elif op=='review':
         for row in query("SELECT * FROM review WHERE assessment!='existing' ORDER BY assessment,x,y"):
             print(json.dumps(row))
-    elif op!='status': raise SystemExit('Choose init, publish, approve CODE, revoke CODE, terrain, review or status')
+    else: raise SystemExit('Choose init, publish, approve CODE, revoke CODE, terrain, review or status')
     print(query('SELECT (SELECT count(*) FROM published_cells) cells,(SELECT count(*) FROM devices WHERE active=1) devices,(SELECT count(*) FROM observations) observations,(SELECT sha FROM publication) sha'))

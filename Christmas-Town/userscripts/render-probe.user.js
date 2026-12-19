@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Christmas Town — Map rendering probe
 // @namespace    https://github.com/RelaxSweety/Torn-Scripts
-// @version      5.3.0
+// @version      5.3.1
 // @updateURL    https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
 // @downloadURL  https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
-// @description  Automatic Mapper v5.3.0 for the Labyrinth. Optional signed D1 uploads, coverage and private diagnostic exports.
+// @description  Automatic Mapper v5.3.1 for the Labyrinth. Optional signed D1 uploads, coverage and private diagnostic exports.
 // @match        https://www.torn.com/*
 // @match        https://torn.com/*
 // @run-at       document-idle
@@ -67,7 +67,7 @@
     </style>
     <div id="highlights"></div><button id="open">Mapper</button>
     <section hidden>
-      <b>Labyrinth · Automatic Mapper v5.3.0</b>
+      <b>Labyrinth · Automatic Mapper v5.3.1</b>
       <p id="status" role="status">Start inside the Labyrinth or use Enter/Exit below to record from outside. Diagnostics stay local. Check Cloud sync for upload status.</p>
       <div id="recordControls"><button id="start">Start recording</button><button id="stop" disabled>Stop recording</button>
       <button id="hide">Minimize</button></div><p id="retention" hidden></p>
@@ -80,6 +80,7 @@
         <p>Recognized terrain and Enter/Exit points update the public map automatically. Raw recordings and crossing history stay private.</p>
         <p>Enable to queue aligned visits, loaded board tiles (including off-screen), fingerprints and labels for automatic checks and owner review. Diagnostics, images and game credentials stay local.</p>
         <button id="cloudToggle" disabled>Enable uploads</button><button id="cloudSend" disabled>Sync now</button>
+        <p id="mapStatus" role="status">Public map not checked yet</p>
         <p id="cloudStatus" role="status">Off · local recording only</p>
         <button id="cloudHistory" disabled>Include existing local map</button>
         <div id="cloudPreview" hidden>
@@ -932,6 +933,7 @@
       cloudText('Connected · D1 confirms '+cloud.stored+(cloud.stored===1?' record':' records')+' from this device · '+left+' queued'+
         (!left&&!cloud.stored?'\nTo send older records, choose Include existing local map.':''))
       if(left) planUpload(keys.length?1500:0)
+      else if(keys.length) queueMapCheck()
     } catch {
       cloud.delay=Math.min(120000,cloud.delay*2)
       cloudText('Upload interrupted · '+cloud.stage+' · retrying in '+cloud.delay/1000+'s')
@@ -1035,7 +1037,8 @@
     const saved=JSON.parse(localStorage.getItem(cacheKey))
     if (shaOK(saved?.sha) && Number.isFinite(saved.at)) {
       published=indexMap(saved.map)
-      sync.lastGood={sha:saved.sha,at:saved.at}
+      sync.lastGood={sha:saved.sha,at:saved.at,terrainRevision:typeof saved.terrainRevision==='string' &&
+        /^[a-f0-9]{64}$/.test(saved.terrainRevision)?saved.terrainRevision:undefined}
       unavailable()
     }
   } catch { /* Ignore an invalid or inaccessible cache. */ }
@@ -1097,9 +1100,25 @@
       'No requests this session'
     if (sync.cacheFailed) $('network').textContent+='\nCache write failed · memory only'
   }
+  // Combine uploads into a single map check. Allow the Worker time to write
+  // its terrain revision and leave room for manual checks under the read quota.
+  let mapCheckTimer=0,lastMapCheck=0
+  function queueMapCheck() {
+    if(mapCheckTimer) return
+    mapCheckTimer=setTimeout(()=>{
+      mapCheckTimer=0
+      if(!cloud.on) return
+      if($('refresh').disabled) return queueMapCheck()
+      refreshPublished()
+    },Math.max(2000,lastMapCheck+20000-Date.now()))
+  }
   async function refreshPublished() {
     if ($('refresh').disabled) return
+    clearTimeout(mapCheckTimer)
+    mapCheckTimer=0
+    lastMapCheck=Date.now()
     $('refresh').disabled=true
+    $('mapStatus').textContent='Checking public map…'
     sync={state:'checking',attempts:[],lastGood:sync.lastGood}
     revision=null
     sourceStatus=published?'Checking D1 · cached coverage':'Checking D1…'
@@ -1111,9 +1130,13 @@
       try {
         result=await readPublic('worker',workerURL+'?check='+Date.now(),data=>{
           if (!shaOK(data.sha)) throw Error()
-          return {sha:data.sha,map:data.map,index:indexMap(data.map)}
+          const terrainRevision=data.terrainRevision
+          if(terrainRevision!==undefined && (typeof terrainRevision!=='string' || !/^[a-f0-9]{64}$/.test(terrainRevision))) throw Error()
+          return {sha:data.sha,terrainRevision,map:data.map,index:indexMap(data.map)}
         })
       } catch {
+        // A static backup cannot replace a known live D1 map.
+        if(sync.lastGood?.terrainRevision) throw Error()
         source='GitHub backup'
         expected=await readPublic('revision','https://api.github.com/repos/'+repo+'/commits?sha=main&path='+
           encodeURIComponent(path)+'&per_page=1&check='+Date.now(),rows=>{
@@ -1127,12 +1150,16 @@
       revision=result.sha
       sync.state='current'
       sync.source=source
-      sync.lastGood={sha:revision,at:Date.now()}
-      sourceStatus=source+' · '+revision.slice(0,8)
+      const verified=Array.from(published.values()).filter(cell=>cell.status==='verified').length
+      sync.lastGood={sha:revision,terrainRevision:result.terrainRevision,at:Date.now(),cells:published.size,verified}
+      const label=result.terrainRevision?'Live D1 map':source
+      sourceStatus=label+' · '+published.size+' cells · '+verified+' verified · '+(result.terrainRevision||revision).slice(0,8)
+      $('mapStatus').textContent=sourceStatus+(source==='GitHub backup'?' · live updates unavailable':'')
       try { localStorage.setItem(cacheKey,JSON.stringify({...sync.lastGood,map:result.map})) }
       catch { sync.cacheFailed=true }
     } catch {
       unavailable()
+      $('mapStatus').textContent='Live map unconfirmed'+(published?' · '+published.size+' cached cells':'')
       sourceStatus+=' · '+sync.attempts.map(a=>a.result).find(r=>r!=='ok')
     } finally {
       $('refresh').disabled=false
@@ -2157,7 +2184,7 @@
     const active=[...objects.values()].filter(o=>!temporary(o))
     return JSON.stringify({format:'ct-labyrinth-observations/4',network:sync,
       classifications:Object.fromEntries(labelsById),temporaryObjects:[...objects.values()].filter(o=>temporary(o)),grid:{east:'+x',north:'+y',anchor:'top left'},
-      status:'unverified',publishedRevision:revision,latest:current,coverage:coverage()?.stats,
+      status:'unverified',publishedRevision:revision,terrainRevision:revision?sync.lastGood?.terrainRevision:null,latest:current,coverage:coverage()?.stats,
       stepped:[...stepped].map(parseKey),stalled:[...stalled].map(([k,n])=>[parseKey(k),n]),
       session,portals:[...portalEvents.values()],coordinateOnly:[...coordinateOnly].map(parseKey),positions:[...positions].map(parseKey),objects:active,
       assetCounts:count(active.map(o=>o.id)),
@@ -2197,7 +2224,7 @@
   function combinedReport() {
     inferLibrary()
     // Append compact diagnostic samples directly to avoid inflating them into a second object graph.
-    const fields={format:'ct-labyrinth-bundle/1',version:'5.3.0',readiness:readiness(),evidence:evidenceReview()}
+    const fields={format:'ct-labyrinth-bundle/1',version:'5.3.1',readiness:readiness(),evidence:evidenceReview()}
     return JSON.stringify(fields).slice(0,-1)+',"map":'+localReport()+',"catalogue":'+assetReport()+
       ',"publication":'+publicationReport()+',"unresolved":'+unresolvedReport()+
       ',"diagnostics":'+(samples.length?report():'null')+'}'
@@ -2869,7 +2896,7 @@
     if (!samples.length) {
       started=performance.now()
       session={motion:newMotion(),revisited:[],accepted:0,held:0,recovered:0,newObjects:0,gaps:[]}
-      metrics={portals:[],intentChanges:[],noMotion:[],skippedScans:0,fastChecks:0,version:'5.3.0',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
+      metrics={portals:[],intentChanges:[],noMotion:[],skippedScans:0,fastChecks:0,version:'5.3.1',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
         crossings:[],passes:[],coordinateUpdates:[],graphicUpdates:[],scans:0}
     }
     area.value=''

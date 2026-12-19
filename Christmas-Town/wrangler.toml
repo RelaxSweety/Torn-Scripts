@@ -23,3 +23,6 @@ database_id = "4f93bf33-4000-403e-b238-7350980ef010"
 name = "UPLOAD_LIMIT"
 namespace_id = "763914206"
 simple = { limit = 60, period = 60 }
+
+[triggers]
+crons = ["*/5 * * * *"]

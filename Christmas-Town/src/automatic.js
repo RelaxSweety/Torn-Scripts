@@ -65,6 +65,15 @@ export function applyPatch(map,patch) {
 const stateSQL=`SELECT p.sha,p.updated,p.document,a.generation,a.applied,a.base_sha,
  a.revision,a.updated AS changed,a.tiles FROM publication p JOIN automatic_map a USING(slot) WHERE slot=1`
 
+// A missed waitUntil must not require a viewer to open the site. Check only
+// the two revision counters and baseline on idle scheduled runs.
+export async function publishPending(db) {
+  const dirty=await db.prepare(`SELECT 1 AS pending FROM publication p
+    JOIN automatic_map a USING(slot) WHERE slot=1 AND
+    (a.applied<>a.generation OR a.base_sha IS NOT p.sha)`).first()
+  if(dirty) await publication(db)
+}
+
 export async function publication(db) {
   for(let tries=0;tries<3;tries++) {
     const state=await db.prepare(stateSQL).first()

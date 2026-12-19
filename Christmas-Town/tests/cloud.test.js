@@ -65,6 +65,15 @@ test('signed evidence, duplicate retries, review, publication isolation and revo
   const y=map.tiles.find(t=>t[0]===x-1)[1]
   const patch=await signed([[x,y,floor,1,1,'Corridor'],[x,y,'',1,1,'Step'],[x+1,y,wall,2,1,'Wall']])
   assert.equal(await send(patch),200)
+  // Recover an upload whose background task never ran, without a viewer.
+  const state=()=>db.prepare('SELECT generation,applied,revision FROM automatic_map').get()
+  assert.notEqual(state().generation,state().applied)
+  await worker.scheduled({},env)
+  const recovered=state()
+  assert.equal(recovered.generation,recovered.applied)
+  assert.notEqual(recovered.revision,meta.terrainRevision)
+  await worker.scheduled({},env)
+  assert.deepEqual(state(),recovered)
   const expanded=await get('map.json')
   assert.equal(expanded.sha,sha)
   assert.notEqual(expanded.terrainRevision,meta.terrainRevision)

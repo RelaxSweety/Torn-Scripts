@@ -63,6 +63,13 @@ async function run(browser){
   interrupted=false
   await open()
   await page.getByText(/D1 confirms 1 record from this device · 0 queued/).waitFor()
+  await page.evaluate(()=>{
+    window.PDA_httpGet=async()=>({status:200,responseText:JSON.stringify({
+      sha:'a'.repeat(40),terrainRevision:'c'.repeat(64),
+      map:{version:1,grid:{north:'+y',east:'+x'},tiles:[[363,435,'corridor',null,0,true,[],'verified']]}
+    })})
+  })
+  await page.getByText(/Live D1 map .*1 verified .*cccccccc/).first().waitFor()
   assert.equal(await page.textContent('#deviceCode'),code)
   assert.deepEqual(received,[[363,435,'',1,1,'Visit']])
   await page.evaluate(()=>{

@@ -1,3 +1,4 @@
+import {publishPending} from './automatic.js'
 import {liveMap,ingest} from './cloud.js'
 import snapshot from '../data/map.json' with {type:'json'}
 import {published} from '../public/source.js'
@@ -32,6 +33,9 @@ async function current(env) {
 }
 
 export default {
+  async scheduled(_event,env) {
+    await publishPending(env.LABYRINTH)
+  },
   async fetch(request,env,ctx) {
     const path=new URL(request.url).pathname
     const origin=request.headers.get('Origin')
