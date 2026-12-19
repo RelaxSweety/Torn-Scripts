@@ -1,0 +1,115 @@
+const {chromium}=require('playwright')
+const assert=require('node:assert/strict')
+const fs=require('node:fs')
+const map=require('../data/map.json')
+async function run(browser,mobile){
+  const page=await browser.newPage({viewport:mobile?{width:390,height:844}:{width:1280,height:800},hasTouch:mobile,isMobile:mobile})
+  page.setDefaultTimeout(4000)
+  const errors=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  let version=1,count=0,png
+  await page.route('**/*',async route=>{
+    const path=new URL(route.request().url()).pathname
+    if(path==='/map.json'){
+      count++
+      if(version===3) return route.fulfill({status:503})
+      const copy=structuredClone(map)
+      if(version===2) {
+        copy.assets={test:'test.png'}
+        for(const tile of copy.tiles) tile[3]='test'
+        copy.tiles[0][6]=[['test',90]]
+      }
+      return route.fulfill({json:{map:copy,base:'https://test/',updated:'2026-01-0'+version,sha:String(version).repeat(40)}})
+    }
+    if(path.endsWith('.png')) return route.fulfill({contentType:'image/png',body:Buffer.from(png,'base64')})
+    return route.fulfill({path:'public'+(path==='/'?'/index.html':path)})
+  })
+  await page.goto('https://test/')
+  await page.waitForSelector('output:not(:empty)')
+  await page.waitForFunction(()=>document.querySelector('output').textContent.includes('pending'))
+  const hash=()=>page.evaluate(()=>document.querySelector('canvas').toDataURL())
+  const settle=()=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r()))))
+  const click=async id=>{await page.click('#'+id);await settle()}
+  for(const id of ['start','latest','exits','uncertain','walk','coords','legend']){
+    const before=await hash()
+    await click(id)
+    if(id==='legend') assert(await page.isVisible('aside'))
+    else assert.notEqual((await hash())===before,true,id)
+    await click(id)
+    assert.equal((await hash())===before,true,id)
+  }
+  await click('walk')
+  await page.click('summary')
+  const original=await hash()
+  if(mobile){
+    const session=await page.context().newCDPSession(page)
+    const touch=async(type,...xs)=>session.send('Input.dispatchTouchEvent',{type,touchPoints:xs.map((x,id)=>({x,y:400,id}))})
+    await touch('touchStart',150)
+    await touch('touchMove',205)
+    await touch('touchEnd')
+    await settle()
+    const panned=await hash()
+    assert(panned!==original)
+    await touch('touchStart',140,240)
+    await touch('touchMove',70,310)
+    await touch('touchEnd')
+    await settle()
+    assert(await hash()!==panned)
+  }else{
+    await page.mouse.move(600,400)
+    await page.mouse.down()
+    await page.mouse.move(660,450)
+    await page.mouse.up()
+    await settle()
+    const panned=await hash()
+    assert(panned!==original)
+    await page.mouse.wheel(0,-140)
+    await settle()
+    assert(await hash()!==panned)
+  }
+  await click('fit')
+  assert(original===await hash())
+  await click('plus')
+  const zoom=await hash()
+  assert(zoom!==original)
+  await click('refresh')
+  assert(zoom===await hash())
+  await click('minus')
+  await click('fit')
+  png=await page.evaluate(()=>{
+    const c=document.createElement('canvas')
+    c.width=c.height=2
+    const g=c.getContext('2d')
+    g.fillStyle='black';g.fillRect(0,0,2,2)
+    g.fillStyle='white';g.fillRect(0,0,1,1)
+    return c.toDataURL().split(',')[1]
+  })
+  version=2
+  await page.click('summary')
+  await click('walk')
+  await click('refresh')
+  await page.waitForFunction(()=>!document.querySelector('output').textContent)
+  await settle()
+  assert(await page.evaluate(()=>{
+    const c=document.querySelector('canvas'),g=c.getContext('2d')
+    const data=g.getImageData(0,0,c.width,c.height).data
+    return !g.imageSmoothingEnabled && data.includes(255) && data.every(x=>x===0||x===255)
+  }))
+  const rendered=await hash()
+  version=3
+  await click('refresh')
+  assert((await page.textContent('output')).includes('outdated'))
+  assert(rendered===await hash())
+  version=1
+  await page.reload()
+  await page.waitForFunction(()=>document.querySelector('output').textContent.includes('pending'))
+  assert.equal(count,5)
+  assert.deepEqual(errors,[])
+  console.log(mobile?'Touch':'Desktop','passed')
+  await page.close()
+}
+;(async()=>{
+  const browser=await chromium.launch({executablePath:process.env.CHROMIUM||'/usr/bin/chromium'})
+  try {for(const mobile of [false,true]) await run(browser,mobile)}
+  finally {await browser.close()}
+})().catch(e=>{console.error(e);process.exitCode=1})

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Christmas Town — Labyrinth</title><link rel="stylesheet" href="/style.css"><script type="module" src="/view.js"></script></head>
+<body>
+<header><div><h1>Christmas Town — Labyrinth</h1><small id="date">Checking latest revision…</small></div>
+<button id="refresh" aria-label="Refresh" title="Refresh">↻</button>
+<button id="full" aria-label="Full screen" title="Full screen">⛶</button></header>
+<main>
+<canvas aria-label="North-up labyrinth. Drag to pan and scroll or pinch to zoom."></canvas>
+<details><summary>Layers</summary>
+<label><input type="checkbox" id="coords">Coordinates</label>
+<label><input type="checkbox" id="legend">Legend</label>
+<label><input type="checkbox" id="uncertain">Uncertainty</label>
+<label><input type="checkbox" id="start">Start</label>
+<label><input type="checkbox" id="latest">Latest position</label>
+<label><input type="checkbox" id="exits">Possible exits</label>
+<label><input type="checkbox" id="walk">Walkability</label>
+</details>
+<aside hidden>North ↑ · S start · P latest · ? possible exit<br>Amber outline · preliminary or uncertain<br>Red outline · conflict<br>Solid line · walkable · Cross · blocked<br>Unmarked · walkability unknown</aside>
+<nav><button id="plus" aria-label="Zoom in">+</button><button id="minus" aria-label="Zoom out">−</button><button id="fit" aria-label="Reset view">Fit</button></nav>
+<output role="status"></output>
+</main></body></html>

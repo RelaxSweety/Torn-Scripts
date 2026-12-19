@@ -9,7 +9,7 @@ source = Path('data/map.json')
 def migrate(path):
     root = ET.parse(path).getroot()
     tiles, markers = {}, {'exits': []}
-    for el in root:
+    for el in root.iter():
         tag = el.tag.split('}')[-1]
         if tag == 'text' and el.text in ('S','P'):
             x = round((int(el.get('x'))-139)/18)+340
@@ -44,24 +44,25 @@ def export(data):
     left,top = min(min(xs),338),max(max(ys),428)
     w,h = max(800,180+18*(max(xs)-left)),max(1360,200+18*(top-min(ys)))
     def pos(x,y):
-        return 101+18*(x-left),46+18*(top-y)
-    lines = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -60 {w} {h}">',
-             f'<rect y="-60" width="{w}" height="{h}" fill="#111923"/>',
+        return 137+18*(x-340),1180-18*(y-365)
+    ox,oy = 18*(left-338),18*(428-top)
+    lines = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{ox} {oy-60} {w} {h}">',
+             f'<rect x="{ox}" y="{oy-60}" width="{w}" height="{h}" fill="#111923"/>',
              '<g fill="white" font-family="sans-serif" font-size="12">',
-             '<text x="40" y="-25" font-size="23">Christmas Town — Labyrinth · North ↑</text>']
+             f'<text x="{ox+40}" y="{oy-25}" font-size="23">Christmas Town — Labyrinth · North ↑</text>']
     for x,y,kind,*rest in rows:
         a,b=pos(x,y)
         fill=colors['possibleExit' if [x,y] in data['markers']['exits'] else kind]
         lines.append(f'<rect x="{a}" y="{b}" width="17" height="17" fill="{fill}"/>')
     for x in sorted(set(xs)):
-        if x%5==0: lines.append(f'<text x="{pos(x,top)[0]}" y="25">{x}</text>')
+        if x%5==0: lines.append(f'<text x="{pos(x,top)[0]}" y="{oy+25}">{x}</text>')
     for y in sorted(set(ys)):
-        if y%5==0: lines.append(f'<text x="15" y="{pos(left,y)[1]+13}">{y}</text>')
+        if y%5==0: lines.append(f'<text x="{ox+15}" y="{pos(left,y)[1]+13}">{y}</text>')
     for key,label in [('start','S'),('latest','P')]:
         a,b=pos(*data['markers'][key])
         lines.append(f'<text x="{a+2}" y="{b+14}" font-size="15" fill="#ff4545">{label}</text>')
-    lines.extend([f'<text x="40" y="{h-110}">Light: corridor · Dark gray: wall · Gold: obstacle · Purple: uncertain</text>',
-                  f'<text x="40" y="{h-85}">S: start · P: latest position · Green: possible exit · Background: unmapped</text>',
+    lines.extend([f'<text x="{ox+40}" y="{oy+h-110}">Light: corridor · Dark gray: wall · Gold: obstacle · Purple: uncertain</text>',
+                  f'<text x="{ox+40}" y="{oy+h-85}">S: start · P: latest position · Green: possible exit · Background: unmapped</text>',
                   '</g></svg>'])
     return '\n'.join(lines)+'\n'
 
