@@ -21,5 +21,13 @@ const {map,...revision}=await get('/map.json')
 const base=JSON.parse(readFileSync('data/map.json'))
 assert.deepEqual(map.markers.portals.slice(0,base.markers.portals.length),base.markers.portals)
 if(revision.portals) base.markers.portals=revision.portals
-assert.deepEqual(map,base)
+if(site) {
+  assert.match(revision.terrainRevision,/^[a-f0-9]{64}$/)
+  const live=new Map(map.tiles.map(t=>[t.slice(0,2).join(),t]))
+  for(const t of base.tiles) {
+    const current=live.get(t.slice(0,2).join())
+    assert(current)
+    if(t[7]==='verified'||t[7]==='conflict') assert.deepEqual(current,t)
+  }
+} else assert.deepEqual(map,base)
 assert.deepEqual(await get('/revision'),revision)

@@ -45,3 +45,20 @@ CREATE TABLE IF NOT EXISTS portal_events (
  PRIMARY KEY(device,event_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS visible_portals ON portal_events(visible,x,y);
+
+-- The reviewed GitHub document stays intact. Cache only the public terrain delta.
+CREATE TABLE IF NOT EXISTS automatic_map (
+ slot INTEGER PRIMARY KEY CHECK(slot=1), generation INTEGER NOT NULL DEFAULT 0,
+ applied INTEGER NOT NULL DEFAULT -1, base_sha TEXT, revision TEXT,
+ updated TEXT, tiles TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(tiles))
+);
+INSERT OR IGNORE INTO automatic_map(slot) VALUES(1);
+CREATE TRIGGER IF NOT EXISTS terrain_insert AFTER INSERT ON observations BEGIN
+ UPDATE automatic_map SET generation=generation+1 WHERE slot=1;
+END;
+CREATE TRIGGER IF NOT EXISTS terrain_delete AFTER DELETE ON observations BEGIN
+ UPDATE automatic_map SET generation=generation+1 WHERE slot=1;
+END;
+CREATE TRIGGER IF NOT EXISTS terrain_update AFTER UPDATE ON observations BEGIN
+ UPDATE automatic_map SET generation=generation+1 WHERE slot=1;
+END;

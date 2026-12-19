@@ -32,13 +32,13 @@ async function current(env) {
 }
 
 export default {
-  async fetch(request,env) {
+  async fetch(request,env,ctx) {
     const path=new URL(request.url).pathname
     const origin=request.headers.get('Origin')
     const cors=['https://www.torn.com','https://torn.com'].includes(origin)?
       {...headers,'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Headers':'Content-Type','Access-Control-Allow-Methods':'GET, POST, OPTIONS','Vary':'Origin'}:headers
     if(path==='/observations' && request.method==='OPTIONS') return new Response(null,{status:204,headers:cors})
-    if(path==='/observations' && request.method==='POST') return ingest(request,env,cors)
+    if(path==='/observations' && request.method==='POST') return ingest(request,env,cors,ctx)
     if(request.method!=='GET') return new Response(null,{status:405,headers})
     // Independent of GitHub availability and the refresh quota. Never a live revision.
     if(path==='/snapshot.json') return Response.json(snapshot,{headers})

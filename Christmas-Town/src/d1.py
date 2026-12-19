@@ -78,8 +78,14 @@ if __name__=='__main__':
     if cf()['name']!='christmas-town-labyrinth': raise SystemExit('Unexpected database')
     op=sys.argv[1]
     if op=='init':
-        for sql in Path('src/schema.sql').read_text().split(';'):
-            if sql.strip(): query(sql)
+        import sqlite3
+        sql=''
+        for line in Path('src/schema.sql').read_text().splitlines(True):
+            sql+=line
+            if sqlite3.complete_statement(sql):
+                query(sql)
+                sql=''
+        if sql.strip(): raise SystemExit('Incomplete schema statement')
     elif op=='publish': publish()
     elif op in ('approve','revoke'):
         code=sys.argv[2].lower()

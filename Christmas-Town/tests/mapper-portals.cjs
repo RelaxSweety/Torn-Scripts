@@ -18,6 +18,7 @@ async function test(browser) {
     <div style="width:330px;height:330px;overflow:hidden;position:relative">
       <div id="board" style="position:absolute;left:-10740px;top:-1800px;width:30030px;height:30000px;z-index:200">
         <img style="left:10890px" src="/path.svg">
+        <img style="left:11280px" src="/path.svg">
         <img style="left:10710px" src="/wall.svg">
         <img style="left:11520px" src="/path.svg?secret=1">
         <img style="left:10800px;top:1620px" src="/wall.svg">
@@ -34,7 +35,8 @@ async function test(browser) {
     window.PDA_httpGet=async()=>({status:200,responseText:JSON.stringify({sha:'1'.repeat(40),map:{
       grid:{east:'+x',north:'+y'},version:1,tiles:[[1,1,'corridor',null,0,true,[],'verified']]}})})
   })
-  await page.addScriptTag({content:script})
+  // Force rollover on every later sample on a phone-sized screen.
+  await page.addScriptTag({content:script.replace('sampleBudget=24000000','sampleBudget=1')})
   await page.click('#open')
 
   await page.click('#transfers summary')
@@ -73,6 +75,23 @@ async function test(browser) {
     ['PortalEntry',[370,436]],['PortalExit',[376,436]],['PortalEntry',[376,436]]])
   assert.equal(new Set(bundle.map.portals.map(p=>p.id)).size,3)
   assert.deepEqual(bundle.map.positions,[[370,436],[375,436],[376,436]])
+  assert(bundle.diagnostics.adaptive.droppedSamples>0)
+  assert.equal(bundle.diagnostics.samples.length,1)
+  assert.equal(await page.textContent('#start'),'Resume recording')
+  assert(await page.isEnabled('#start'))
+  await page.click('#start')
+  await move(377,436)
+  await page.click('#open')
+  assert(await page.isEnabled('#stop'))
+  await page.click('#stop')
+  await page.click('#viewBundle')
+  const resumed=JSON.parse(await page.locator('textarea').inputValue())
+  assert.deepEqual(resumed.map.positions,[...bundle.map.positions,[377,436]])
+  assert.equal(resumed.map.portals.length,3)
+  assert(resumed.diagnostics.adaptive.droppedSamples>bundle.diagnostics.adaptive.droppedSamples)
+  await page.click('#clear')
+  assert.equal(await page.textContent('#start'),'Start recording')
+  assert(await page.isHidden('#retention'))
   assert.deepEqual(errors,[])
   console.log('Entry landing, exit origin, cancelled prompts, outside isolation and repeat crossings passed')
 }

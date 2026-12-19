@@ -1,4 +1,4 @@
-import {validate} from '../public/schema.js'
+import {publication} from './automatic.js'
 
 const encode=s=>new TextEncoder().encode(s)
 const hex=b=>Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,'0')).join('')
@@ -17,19 +17,17 @@ function valid(row) {
 }
 
 export async function liveMap(db) {
-  const {sha,updated,document}=await db.prepare('SELECT sha,updated,document FROM publication WHERE slot=1').first()
-  if(!/^[a-f0-9]{40}$/.test(sha)) throw Error('Missing revision')
-  const map=validate(JSON.parse(document))
+  const {sha,updated,terrainRevision,map}=await publication(db)
   const {points}=await db.prepare(`SELECT json_group_array(json_array(x,y)) points FROM
     (SELECT DISTINCT x,y FROM portal_events WHERE visible=1 ORDER BY x,y)`).first()
   const portals=map.markers.portals??[map.markers.start]
   const known=new Set(portals.map(p=>p.join()))
   for(const point of JSON.parse(points)) if(!known.has(point.join())) portals.push(point)
   map.markers.portals=portals
-  return {sha,updated,portals,base:'https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/'+sha+'/Christmas-Town/',map}
+  return {sha,updated,terrainRevision,portals,base:'https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/'+sha+'/Christmas-Town/',map}
 }
 
-export async function ingest(request,env,headers) {
+export async function ingest(request,env,headers,ctx) {
   const reply=(status,result={})=>Response.json(result,{status,headers})
   try {
     if(env.UPLOAD_LIMIT && !(await env.UPLOAD_LIMIT.limit({key:request.headers.get('CF-Connecting-IP')||'local'})).success) return reply(429)
@@ -70,6 +68,8 @@ export async function ingest(request,env,headers) {
       SELECT ?,json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]'),
       json_extract(value,'$[3]'),json_extract(value,'$[4]'),json_extract(value,'$[5]') FROM json_each(?)`)
       .bind(id,JSON.stringify(terrain)).run()
+    // A read will finish the same work if the background task is interrupted.
+    if(ctx && terrain.length) ctx.waitUntil(publication(db).catch(()=>console.warn('Terrain refresh deferred')))
     const {stored}=await db.prepare(`SELECT (SELECT count(*) FROM observations WHERE device=?)
       +(SELECT count(*) FROM portal_events WHERE device=?) AS stored`).bind(id,id).first()
     return reply(200,{accepted:rows.length,device:id,stored})

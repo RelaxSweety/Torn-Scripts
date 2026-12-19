@@ -47,7 +47,8 @@ async function run(browser,mobile){
     const data=await response.json()
     assert.equal(data.sha,expected)
     assert.deepEqual(data.map.markers.portals.slice(0,map.markers.portals.length),map.markers.portals)
-    assert.deepEqual(data.map,{...map,markers:{...map.markers,portals:data.portals}})
+    assert(data.map.tiles.length>=map.tiles.length)
+    assert.match(data.terrainRevision,/^[a-f0-9]{64}$/)
     await page.waitForFunction(()=>document.querySelector('#date').textContent.startsWith('Updated') &&
       !document.querySelector('#refresh').disabled && document.querySelector('output').textContent==='' && document.querySelector('#date').textContent.startsWith('Updated'))
     await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r()))))
@@ -231,7 +232,7 @@ async function run(browser,mobile){
   await page.reload()
   await page.waitForFunction(()=>!document.querySelector('#refresh').disabled)
   await settle()
-  assert.equal(await page.textContent('output'),'')
+  assert.match(await page.textContent('output'),/outdated/)
   assert(normal===await hash())
   const checks=direct
   assert(checks>0)

@@ -233,27 +233,49 @@ async function live(signal) {
   } catch (error) {
     if(response?.status===429) throw error
     // Independent anonymous quota when the Worker's GitHub check is unavailable.
-    return published(async url=>{
+    if(state) throw error
+    const backup=await published(async url=>{
       const r=await fetch(url,{cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal})
       if(!r.ok || Number(r.headers.get('age'))>0 && url.startsWith('https://api.github.com/')) throw Error()
       return r.json()
     })
+    return {...backup,offline:true}
   } finally { clearTimeout(timer) }
 }
 
-async function refresh() {
+function restoreLiveBackup() {
+  try {
+    const saved=JSON.parse(localStorage.getItem(savedKey))
+    if(!saved?.terrainRevision) return false
+    showBackup(saved.map,'Saved')
+    return true
+  } catch { return false }
+}
+
+async function refresh(background=false) {
+  if($('refresh').disabled) return
   $('refresh').disabled=true
-  note.textContent='Checking for updates…'
+  if(!background) note.textContent='Checking for updates…'
   const controller=new AbortController()
   const timer=setTimeout(()=>controller.abort(),12000)
   try {
-    const {sha,base,updated,map}=await live(controller.signal)
+    if(background && state?.terrainRevision) {
+      const check=await fetch('/revision',{cache:'no-store',signal:controller.signal})
+      if(!check.ok) throw Error()
+      const meta=await check.json()
+      if(meta.sha===state.sha && meta.terrainRevision===state.terrainRevision &&
+         JSON.stringify(meta.portals)===JSON.stringify(state.portals)) {
+        note.textContent=''
+        return
+      }
+    }
+    const {sha,base,updated,map,terrainRevision,offline}=await live(controller.signal)
     const files=new Set()
     for(const [,,,id,,,layers] of map.tiles) {
       if(id!==null) files.add(map.assets[id])
       for(const [key] of layers) files.add(map.assets[key])
     }
-    if(state?.sha!==sha || JSON.stringify(state.portals)!==JSON.stringify(portalPoints(map))) {
+    if(state?.sha!==sha || state.terrainRevision!==terrainRevision || JSON.stringify(state.portals)!==JSON.stringify(portalPoints(map))) {
       const images=new Map()
       await Promise.all(Array.from(files,async file=>{
         const img=new Image()
@@ -267,12 +289,17 @@ async function refresh() {
         images.set(file,img)
       }))
       const initial=!state
-      state={...prepare(map,images),sha}
-      if(initial) fit()
+      state={...prepare(map,images),sha,terrainRevision}
+      if(initial || autoFit) fit()
       if(selection) inspect(...selection)
       redraw()
     }
-    try { localStorage.setItem(savedKey,JSON.stringify({map,updated})) } catch {}
+    if(offline) {
+      if(!restoreLiveBackup()) $('date').textContent='GitHub backup · '+map.tiles.length.toLocaleString()+' mapped cells'
+      note.textContent='Live map unavailable · may be outdated'
+      return
+    }
+    try { localStorage.setItem(savedKey,JSON.stringify({map,updated,terrainRevision})) } catch {}
     $('date').textContent='Updated '+new Date(updated).toLocaleString()
     $('date').textContent+=' · '+map.tiles.length.toLocaleString()+' mapped cells'
     note.textContent=''
@@ -370,7 +397,8 @@ $('full').onclick=async()=>{
     else await document.documentElement.requestFullscreen()
   } catch {document.body.classList.toggle('focus')}
 }
-$('refresh').onclick=refresh
+$('refresh').onclick=()=>refresh()
+setInterval(()=>{if(!document.hidden) refresh(true)},30000)
 document.onchange=e=>{
   if(e.target===$('axes') && autoFit) fit()
   document.querySelector('aside').hidden=!enabled('legend')

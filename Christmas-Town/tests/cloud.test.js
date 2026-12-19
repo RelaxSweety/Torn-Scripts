@@ -12,7 +12,7 @@ test('signed evidence, duplicate retries, review, publication isolation and revo
   db.prepare('INSERT INTO publication VALUES (1,?,?,?)').run(sha,'2026-12-19',raw)
   const env={LABYRINTH:{prepare(sql){
     const st=db.prepare(sql)
-    return {first:()=>st.get(),bind:(...args)=>({first:()=>st.get(...args),run:()=>st.run(...args)})}
+    return {all:()=>({results:st.all()}),first:()=>st.get(),bind:(...args)=>({first:()=>st.get(...args),run:()=>st.run(...args)})}
   }}}
   const base='https://test/'
   const keys=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify'])
@@ -60,6 +60,23 @@ test('signed evidence, duplicate retries, review, publication isolation and revo
   assert(!JSON.stringify(live).includes('portal-'))
   db.exec('UPDATE portal_events SET visible=0')
   assert.deepEqual(await get('revision'),meta)
+  const floor='img-924158ad1ba982ae',wall='img-7ea41fcf7f7c29a7'
+  const x=Math.max(...map.tiles.map(t=>t[0]))+1
+  const y=map.tiles.find(t=>t[0]===x-1)[1]
+  const patch=await signed([[x,y,floor,1,1,'Corridor'],[x,y,'',1,1,'Step'],[x+1,y,wall,2,1,'Wall']])
+  assert.equal(await send(patch),200)
+  const expanded=await get('map.json')
+  assert.equal(expanded.sha,sha)
+  assert.notEqual(expanded.terrainRevision,meta.terrainRevision)
+  assert.equal(expanded.map.tiles.length,map.tiles.length+3)
+  assert.deepEqual(expanded.map.tiles.slice(-3),[
+    [x,y,'corridor',null,0,true,[],'verified'],
+    [x+1,y,'wall',null,0,null,[],'preliminary'],[x+2,y,'wall',null,0,null,[],'preliminary']])
+  assert(!JSON.stringify(expanded).includes(floor))
+  assert.equal(await send(patch),200)
+  assert.deepEqual(await get('map.json'),expanded)
+  assert.equal(await send(await signed([[x,y,wall,2,1,'Wall']])),200)
+  assert.deepEqual((await get('map.json')).map,JSON.parse(raw))
   db.exec('UPDATE devices SET active=0')
   assert.equal(await send(batch),403)
   db.close()

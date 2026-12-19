@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Christmas Town — Map rendering probe
 // @namespace    https://github.com/RelaxSweety/Torn-Scripts
-// @version      5.2.0
+// @version      5.3.0
 // @updateURL    https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
 // @downloadURL  https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
-// @description  Automatic Mapper v5.2.0 for the Labyrinth. Optional signed D1 uploads, coverage and private diagnostic exports.
+// @description  Automatic Mapper v5.3.0 for the Labyrinth. Optional signed D1 uploads, coverage and private diagnostic exports.
 // @match        https://www.torn.com/*
 // @match        https://torn.com/*
 // @run-at       document-idle
@@ -38,6 +38,9 @@
       #summary{color:#d4f1ec} #status{font-size:12px;color:#bfd1e3}
       details{margin:8px 0;font-size:13px} summary,a{color:#82efcb;cursor:pointer}
       pre{font:15px/1.15 monospace;letter-spacing:4px;text-align:center;overflow:auto}
+      #recordControls{position:sticky;top:-9px;background:#142334;z-index:2;padding:4px 0}
+      #recordControls button{font-size:13px;padding:7px}
+      #retention{color:#ffcf65;font-size:12px}
       #open{max-width:85vw;font-size:12px}
       select,input[type=file]{max-width:100%;min-height:40px;color:inherit;background:#142334;border:1px solid #49627a;border-radius:6px;font:inherit}
       #overview{display:block;width:100%;height:240px;background:#091522;border-radius:8px;margin:8px 0;cursor:crosshair}
@@ -64,18 +67,18 @@
     </style>
     <div id="highlights"></div><button id="open">Mapper</button>
     <section hidden>
-      <b>Labyrinth · Automatic Mapper v5.2.0</b>
+      <b>Labyrinth · Automatic Mapper v5.3.0</b>
       <p id="status" role="status">Start inside the Labyrinth or use Enter/Exit below to record from outside. Diagnostics stay local. Check Cloud sync for upload status.</p>
-      <button id="start">Start recording</button><button id="stop" disabled>Stop recording</button>
-      <button id="hide">Minimize</button>
+      <div id="recordControls"><button id="start">Start recording</button><button id="stop" disabled>Stop recording</button>
+      <button id="hide">Minimize</button></div><p id="retention" hidden></p>
       <details id="transfers"><summary>Enter/Exit portals</summary>
         <p>Record from outside before entering. Named portal actions are detected automatically. For an unlabelled portal, arm the transfer immediately before using it. If still waiting after arrival, mark entry on the landing tile.</p>
         <button id="outside">Record from outside</button><button id="armTransfer" disabled>Arm exit</button>
         <button id="entryHere" disabled>Mark entry here</button><p id="portalCount"></p>
       </details>
-      <details id="cloud"><summary>Cloud sync · public portals, private terrain review</summary>
-        <p>When connected, Enter/Exit coordinates appear publicly on the next map refresh. Crossing history stays private.</p>
-        <p>Enable to queue aligned visits, loaded board tiles (including off-screen), fingerprints and labels for owner review. Diagnostics, images and game credentials stay local.</p>
+      <details id="cloud"><summary>Cloud sync · automatic map updates</summary>
+        <p>Recognized terrain and Enter/Exit points update the public map automatically. Raw recordings and crossing history stay private.</p>
+        <p>Enable to queue aligned visits, loaded board tiles (including off-screen), fingerprints and labels for automatic checks and owner review. Diagnostics, images and game credentials stay local.</p>
         <button id="cloudToggle" disabled>Enable uploads</button><button id="cloudSend" disabled>Sync now</button>
         <p id="cloudStatus" role="status">Off · local recording only</p>
         <button id="cloudHistory" disabled>Include existing local map</button>
@@ -180,6 +183,21 @@
   const area = root.querySelector('textarea')
   const samples=[]
   let region, board, view, timer, started, retryAt, lastCheck, pending, last
+  // Bound diagnostic memory independently of the durable map and D1 outbox.
+  const sampleBudget=24000000
+  let dropped=0
+  function trimSamples() {
+    if (bytes<=sampleBudget) return
+    let n=0
+    while (bytes>sampleBudget && n<samples.length-1) bytes-=samples[n++].length
+    if (!n) return
+    samples.splice(0,n)
+    dropped+=n
+    waiting=waiting.filter(item=>item.index>=n)
+    for (const item of waiting) item.index-=n
+    $('retention').hidden=false
+    $('retention').textContent='Recent diagnostics only · '+dropped+' older samples removed. Local map and upload queue retained.'
+  }
   let recording=false, series=0, added=0, removed=0, bytes=0, dirty=false, signature=''
   const nodes=new WeakMap()
   let sequence=0
@@ -187,7 +205,7 @@
     if (!nodes.has(el)) nodes.set(el,++sequence)
     return nodes.get(el)
   }
-  const report=()=>'{"format":"ct-render-probe/3","units":"CSS px from viewport top left, right/down positive","network":'+JSON.stringify(sync)+',"adaptive":'+JSON.stringify({...metrics,coordinateOnly:[...coordinateOnly].map(parseKey),revisited:session?.revisited,recovered:session?.recovered,unresolvedGaps:session?.gaps})+',"samples":[\n'+samples.join(',\n')+'\n]}'
+  const report=()=>'{"format":"ct-render-probe/3","units":"CSS px from viewport top left, right/down positive","network":'+JSON.stringify(sync)+',"adaptive":'+JSON.stringify({...metrics,droppedSamples:dropped,coordinateOnly:[...coordinateOnly].map(parseKey),revisited:session?.revisited,recovered:session?.recovered,unresolvedGaps:session?.gaps})+',"samples":[\n'+samples.join(',\n')+'\n]}'
   const hide = minimized => {
     panel.hidden = minimized
     $('open').hidden = !minimized
@@ -636,6 +654,9 @@
   const coordinateOnly=new Set(), labelsById=new Map()
   // Reviewed terrain patterns. A match requires the original grid dimensions.
   const terrainPatterns={
+    "img-112788dcfdd22082":[1,1,"Corridor"],
+    "img-5d4f43d3307082fe":[1,2,"Wall"],
+    "img-64b7ddecea641df2":[2,1,"Wall"],
     "img-924158ad1ba982ae":[1,1,"Corridor"],
     "img-1fc539ce1984246f":[1,1,"Corridor"],
     "img-3630ac1146dab226":[2,2,"Wall"],
@@ -910,7 +931,7 @@
       const left=await storeRequest('outbox','readonly',s=>s.count())
       cloudText('Connected · D1 confirms '+cloud.stored+(cloud.stored===1?' record':' records')+' from this device · '+left+' queued'+
         (!left&&!cloud.stored?'\nTo send older records, choose Include existing local map.':''))
-      if(left) planUpload(2000)
+      if(left) planUpload(keys.length?1500:0)
     } catch {
       cloud.delay=Math.min(120000,cloud.delay*2)
       cloudText('Upload interrupted · '+cloud.stage+' · retrying in '+cloud.delay/1000+'s')
@@ -2095,7 +2116,7 @@
 
 
   function updatePanel() {
-    $('outside').disabled=recording || !!samples.length
+    $('outside').disabled=recording
     $('armTransfer').disabled=!recording
     $('armTransfer').textContent=outside?'Arm entry':'Arm exit'
     $('entryHere').disabled=!recording || !outside
@@ -2129,7 +2150,7 @@
     $('forget').disabled=recording || (!portalEvents.size && !positions.size && !objects.size && !coordinateOnly.size && !graphics.size)
     $('exportMap').disabled=$('viewMap').disabled=!portalEvents.size && !positions.size && !objects.size && !coordinateOnly.size
     $('open').textContent=recording && (outside||crossingIntent)?(crossingIntent?'● Portal pending':'● Outside · waiting for entry'):recording?(view?'● '+(synced?keyOf(current.center)+' · '+c.label:'Syncing')+
-      (sync.state==='current'?'':published?' · STALE':' · Local')+' · '+samples.length:'Waiting for map'):'Mapper'
+      (sync.state==='current'?'':published?' · STALE':' · Local')+' · '+(samples.length+dropped):'Waiting for map'):(samples.length?'Mapper · Stopped':'Mapper · Not recording')
   }
 
   function localReport() {
@@ -2176,7 +2197,7 @@
   function combinedReport() {
     inferLibrary()
     // Append compact diagnostic samples directly to avoid inflating them into a second object graph.
-    const fields={format:'ct-labyrinth-bundle/1',version:'5.2.0',readiness:readiness(),evidence:evidenceReview()}
+    const fields={format:'ct-labyrinth-bundle/1',version:'5.3.0',readiness:readiness(),evidence:evidenceReview()}
     return JSON.stringify(fields).slice(0,-1)+',"map":'+localReport()+',"catalogue":'+assetReport()+
       ',"publication":'+publicationReport()+',"unresolved":'+unresolvedReport()+
       ',"diagnostics":'+(samples.length?report():'null')+'}'
@@ -2306,7 +2327,8 @@
   function renderStatus(message) {
     $('status').textContent=message
     updatePanel()
-    $('start').disabled=recording || !!samples.length
+    $('start').disabled=recording
+    $('start').textContent=!recording && samples.length?'Resume recording':'Start recording'
     $('stop').disabled=!recording
     for (const id of ['save','show','clear']) $(id).disabled=recording || !samples.length
   }
@@ -2805,12 +2827,12 @@
     const encoded=JSON.stringify(data)
     samples.push(encoded)
     bytes+=encoded.length
+    trimSamples()
     const m=data.movement
-    renderStatus(['Recording · '+samples.length+' samples · '+data.images+' images',
+    renderStatus(['Recording · '+(samples.length+dropped)+' samples · '+data.images+' images',
       geometry.readout?'Coordinate candidate '+geometry.readout.join(', '):'No coordinate label found',
       m?.direction?'Estimated '+m.direction+(m.supported?' · images agree':' · unconfirmed'):'',
       synced?'':data.mapping.state,'Stop before leaving the page.'].filter(Boolean).join('\n'))
-    if (bytes>=24000000) finish('Recording limit reached. Save this part before resetting.')
   }
 
   function tick(force=false) {
@@ -2830,12 +2852,12 @@
     flush()
     detach()
     hide(false)
-    renderStatus(message+' '+samples.length+' samples.')
+    renderStatus(message+' '+samples.length+' samples retained.')
   }
   $('start').onclick=()=>startRecording(false)
   $('outside').onclick=()=>startRecording(true)
   function startRecording(fromOutside) {
-    if (recording || samples.length) return
+    if (recording) return
     outside=fromOutside
     crossingIntent=null
     baseline=known()
@@ -2844,15 +2866,18 @@
     priorView=null
     revisitKeys=new Set(coordinateOnly)
     liveTrail=newTrail()
-    session={motion:newMotion(),revisited:[],accepted:0,held:0,recovered:0,newObjects:0,gaps:[]}
-    metrics={portals:[],intentChanges:[],noMotion:[],skippedScans:0,fastChecks:0,version:'5.2.0',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
-      crossings:[],passes:[],coordinateUpdates:[],graphicUpdates:[],scans:0}
+    if (!samples.length) {
+      started=performance.now()
+      session={motion:newMotion(),revisited:[],accepted:0,held:0,recovered:0,newObjects:0,gaps:[]}
+      metrics={portals:[],intentChanges:[],noMotion:[],skippedScans:0,fastChecks:0,version:'5.3.0',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
+        crossings:[],passes:[],coordinateUpdates:[],graphicUpdates:[],scans:0}
+    }
+    area.value=''
     area.hidden=true
     recording=true
     if (outside) renderStatus('Outside · waiting for Labyrinth entry.')
     refreshPublished()
     cloud.check=setInterval(refreshPublished,60000)
-    started=performance.now()
     retryAt=0
     timer=setInterval(()=>{if (!raf) tick()},90)
     tick(true)
@@ -2874,7 +2899,8 @@
     samples.length = 0
     area.value = ''
     area.hidden = true
-    bytes=series=0
+    dropped=bytes=series=0
+    $('retention').hidden=true
     baseline=known()
     session=null
     renderStatus('Diagnostics cleared. Local map retained. Ready to record.')
