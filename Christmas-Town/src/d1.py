@@ -41,6 +41,39 @@ def publish():
         raise SystemExit('Readback failed')
     print(sha,'verified')
 
+def terrain_review(records, published):
+    """Project only reviewed, size-matched terrain. Never change a published cell here."""
+    source=Path('userscripts/render-probe.user.js').read_text()
+    rules,_=json.JSONDecoder().raw_decode(source.split('const terrainPatterns=',1)[1].lstrip())
+    known={(r[0],r[1]):r for r in published['tiles']}
+    groups={}
+    visits=set()
+    for row in records:
+        x,y=row['x'],row['y']
+        kind=row['kind']
+        if kind in ('Visit','Step'):
+            visits.add((x,y))
+            groups.setdefault((x,y),set()).add('corridor')
+            continue
+        rule=rules.get(row['fingerprint'])
+        if not rule or rule[:2]!=[row['width'],row['height']]: continue
+        if kind not in ('Unclassified',rule[2]):
+            groups.setdefault((x,y),set()).add('review')
+            continue
+        for i in range(rule[0]):
+            for j in range(rule[1]):
+                groups.setdefault((x+i,y-j),set()).add(rule[2].lower())
+    additions=[]
+    disputes=[]
+    for point,types in sorted(groups.items()):
+        if types=={'wall','obstacle'}: types={'obstacle'}
+        old=known.get(point)
+        if len(types)!=1 or 'review' in types or (old and old[2] not in types):
+            disputes.append({'at':point,'observed':sorted(types),'published':old and old[2]})
+        elif not old:
+            additions.append([*point,next(iter(types)),None,0,True if point in visits else None,[],'preliminary'])
+    return {'candidates':additions,'review':disputes}
+
 if __name__=='__main__':
     if cf()['name']!='christmas-town-labyrinth': raise SystemExit('Unexpected database')
     op=sys.argv[1]
@@ -52,8 +85,13 @@ if __name__=='__main__':
         code=sys.argv[2].lower()
         if not re.fullmatch('[a-f0-9]{24}',code): raise SystemExit('Invalid device code')
         query('INSERT INTO devices(id,active) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET active=excluded.active',code,int(op=='approve'))
+    elif op=='terrain':
+        pub=query('SELECT sha,document FROM publication WHERE slot=1')[0]
+        rows=query('SELECT DISTINCT x,y,fingerprint,width,height,kind FROM observations')
+        print(json.dumps(dict(baseRevision=pub['sha'],**terrain_review(rows,json.loads(pub['document'])))))
+        sys.exit(0)
     elif op=='review':
         for row in query("SELECT * FROM review WHERE assessment!='existing' ORDER BY assessment,x,y"):
             print(json.dumps(row))
-    elif op!='status': raise SystemExit('Choose init, publish, approve CODE, revoke CODE, review or status')
+    elif op!='status': raise SystemExit('Choose init, publish, approve CODE, revoke CODE, terrain, review or status')
     print(query('SELECT (SELECT count(*) FROM published_cells) cells,(SELECT count(*) FROM devices WHERE active=1) devices,(SELECT count(*) FROM observations) observations,(SELECT sha FROM publication) sha'))

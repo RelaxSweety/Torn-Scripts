@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Christmas Town — Map rendering probe
 // @namespace    https://github.com/RelaxSweety/Torn-Scripts
-// @version      5.0.2
+// @version      5.1.0
 // @updateURL    https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
 // @downloadURL  https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
-// @description  Automatic Mapper v5.0.2 for the Labyrinth. Optional signed D1 uploads, coverage and private diagnostic exports.
+// @description  Automatic Mapper v5.1.0 for the Labyrinth. Optional signed D1 uploads, coverage and private diagnostic exports.
 // @match        https://www.torn.com/*
 // @match        https://torn.com/*
 // @run-at       document-idle
@@ -64,12 +64,12 @@
     </style>
     <div id="highlights"></div><button id="open">Mapper</button>
     <section hidden>
-      <b>Labyrinth · Automatic Mapper v5.0.2</b>
+      <b>Labyrinth · Automatic Mapper v5.1.0</b>
       <p id="status" role="status">Only start inside the Labyrinth. Diagnostics stay local. Check Cloud sync for upload status.</p>
       <button id="start">Start recording</button><button id="stop" disabled>Stop recording</button>
       <button id="hide">Minimize</button>
       <details id="cloud"><summary>Cloud sync · private review</summary>
-        <p>Enable to queue new aligned visits, tile fingerprints and labels for owner review. Diagnostics, images and game credentials stay local.</p>
+        <p>Enable to queue aligned visits, loaded board tiles (including off-screen), fingerprints and labels for owner review. Diagnostics, images and game credentials stay local.</p>
         <button id="cloudToggle" disabled>Enable uploads</button><button id="cloudSend" disabled>Sync now</button>
         <p id="cloudStatus" role="status">Off · local recording only</p>
         <button id="cloudHistory" disabled>Include existing local map</button>
@@ -301,7 +301,7 @@
     return rect.every(r=>r[1]>0)?[rect[0][0],rect[1][0],rect[0][1],rect[1][1]].map(round):null
   }
   function rememberGraphic(el,item,style) {
-    if (!item.onBoard || !item.id || item.clipped || !item.opacity || !el.complete || !el.naturalWidth) return
+    if (!item.onBoard || !item.id || !item.opacity || !el.complete || !el.naturalWidth) return
     const crop=cropFor(el,style)
     const variant=item.id+':'+item.natural.join('x')+':'+(crop?crop.join(','):'unknown')
     item.variant=variant
@@ -321,6 +321,39 @@
     const crop=offset && offset.every(v=>v<=0)?[-offset[0],-offset[1],...display]:null
     const entry={id,size,position,sheetCssPx:sheet,cropCssPx:crop,display,repeat:style.backgroundRepeat}
     backgroundsSeen.set(JSON.stringify(entry),entry)
+  }
+
+  // Work from rendered board coordinates, independent of screen and viewport clips.
+  // Keep buffered images out of visual motion votes and visible-image diagnostics.
+  function boardBuffer(items) {
+    const visible=new Set(items.map(i=>i.node)), buffer=[]
+    // Whole-tile CSS backgrounds with an established pattern can also be terrain.
+    for(const el of board.querySelectorAll('[style*="background"],[data-terrain],[data-tile-type]')) {
+      if(el.localName==='img'||el.closest('[hidden],[inert],[role=log],[contenteditable]')) continue
+      const css=getComputedStyle(el),r=el.getBoundingClientRect()
+      const match=css.backgroundImage.match(/^url\("([^"]+)"\)$/)
+      if(!match||!r.width||!r.height||css.visibility!=='visible'||css.opacity==='0'||css.position==='fixed'||
+          css.backgroundPosition!=='0% 0%'||css.backgroundSize!=='auto') continue
+      const id=assetId({currentSrc:match[1]})
+      if(!terrainPatterns[id]) continue
+      buffer.push({...describe(el,r,css),node:identity(el),id,onBoard:true,buffered:true,
+        order:items.length+buffer.length,natural:[r.width,r.height]})
+    }
+    for(const el of board.querySelectorAll('img')) {
+      if(visible.has(identity(el))||!el.complete||!el.naturalWidth||
+         el.closest('[hidden],[inert],[role=dialog],[role=log],[contenteditable],a[href*="profiles.php"]')) continue
+      const r=el.getBoundingClientRect()
+      if(!r.width||!r.height||el.checkVisibility && !el.checkVisibility({opacityProperty:true,visibilityProperty:true})) continue
+      const css=getComputedStyle(el)
+      if(css.visibility!=='visible'||css.opacity==='0'||css.position==='fixed') continue
+      const item={...describe(el,r,css),id:assetId(el),onBoard:true,node:identity(el),
+        natural:[el.naturalWidth,el.naturalHeight],objectFit:css.objectFit,objectPosition:css.objectPosition,
+        order:items.length+buffer.length,buffered:true}
+      if(!item.id) continue
+      rememberGraphic(el,item,css)
+      buffer.push(item)
+    }
+    return buffer
   }
 
   function inspect() {
@@ -434,7 +467,7 @@
       }
     }
     return {
-      items, containers, layers, grid:gridEvidence(items), occurrences:count(items.map(i=>i.id).filter(Boolean)),
+      items, buffer:boardBuffer(items), containers, layers, grid:gridEvidence(items), occurrences:count(items.map(i=>i.id).filter(Boolean)),
       selection:[width,height], inspected, truncated, surfaces, images, cssImages,
       distinctBackgrounds:backgrounds.size, distinctOffsets:offsets.size,
       repeatedSizes:[...sizes].filter(([,n])=>n>=4).sort((a,b)=>b[1]-a[1]).slice(0,8),
@@ -482,7 +515,7 @@
     if (!el?.isConnected || el.closest('input,textarea,[role=log],[contenteditable],a[href*="profiles.php"]')) return null
     const r=el.getBoundingClientRect()
     if (!r.width || !r.height || r.height>65 || r.width>box.width+32 || r.bottom>box.top+3 ||
-        r.bottom<box.top-65 || r.left>=box.right || r.right<=box.left || r.bottom<=0) return null
+        r.bottom<box.top-65 || r.left>=box.right || r.right<=box.left) return null
     return numericPair(el.innerText)
   }
   function numericPair(text) {
@@ -504,6 +537,19 @@
           const pair=labelPair(el,box)
           if (pair) pairs.set(keyOf(pair),{pair,el})
         }
+      }
+    }
+    // A scrolled-off coordinate strip can still be read beside the board.
+    if(!pairs.size && box.top<65) {
+      for(let node=view,level=0;node && level<3;node=node.parentElement,level++) {
+        const strip=node.previousElementSibling
+        if(!strip||strip===host||strip.getBoundingClientRect().height>90) continue
+        for(const el of [strip,...strip.querySelectorAll('span,div,strong,b')]) {
+          if(el.textContent.length>60) continue
+          const pair=labelPair(el,box)
+          if(pair) pairs.set(keyOf(pair),{pair,el})
+        }
+        if(pairs.size) break
       }
     }
     const match=pairs.size===1 ? [...pairs.values()][0] : null
@@ -580,20 +626,49 @@
   const stepped=new Set(), stalled=new Map()
   let library=new Map()
   const coordinateOnly=new Set(), labelsById=new Map()
-  const uncertain=o=>!!(o.changed || o.ambiguous)
+  // Reviewed terrain patterns. A match requires the original grid dimensions.
+  const terrainPatterns={
+    "img-924158ad1ba982ae":[1,1,"Corridor"],
+    "img-1fc539ce1984246f":[1,1,"Corridor"],
+    "img-3630ac1146dab226":[2,2,"Wall"],
+    "img-7ea41fcf7f7c29a7":[2,1,"Wall"],
+    "img-d54900f3cf1569d9":[1,2,"Wall"],
+    "img-18cd521ab3bc438c":[2,1,"Wall"],
+    "img-b7e5a6fd3bf6fb3f":[1,2,"Wall"],
+    "img-726574ba500a47bb":[1,2,"Wall"],
+    "img-7380e9f43ed10546":[2,1,"Wall"],
+    "img-0fef4301e1ea0579":[1,2,"Wall"],
+    "img-f3364ee4064f255a":[2,1,"Wall"],
+    "img-799b87f10baf192d":[1,2,"Wall"],
+    "img-cb06e9e1938a0a74":[2,1,"Wall"],
+    "img-e5d2adbd083d331e":[1,1,"Obstacle"]
+  }
+  function pattern(o) {
+    const rule=terrainPatterns[o.id]
+    if(!rule||o.ambiguous||o.relocated||o.w!==rule[0]||o.h!==rule[1]||o.transform!=='none none none') return null
+    if(o.variant && o.variant!==o.id+':'+(30*o.w)+'x'+(30*o.h)+':0,0,'+(30*o.w)+','+(30*o.h)) return null
+    return rule[2]
+  }
+  const uncertain=o=>!!(o.ambiguous || o.relocated || (o.changed && !pattern(o)))
   const evidence=o=>o.ambiguous?'Multiple sprite variants':o.changed?'Possibly temporary or moving':
     o.views>=2?'Repeated at fixed anchor':'Insufficient repeat evidence'
   const kinds=['Unclassified','Corridor','Wall','Obstacle','Floor','Water','Decoration','Entrance','Exit','Possible exit','Temporary','Player','Footprint']
   let cachedReview=null
-  const classification=o=>o.override || labelsById.get(o.id) || kinds[0]
+  const classification=o=>o.override || labelsById.get(o.id) || pattern(o) || kinds[0]
   const temporary=o=>['Temporary','Player','Footprint'].includes(classification(o))
   const validId=id=>typeof id==='string' && /^img-[0-9a-f]{16}$/.test(id)
   const validCoord=n=>Number.isInteger(n) && Math.abs(n)<=100000
+  function addCoverage(o) {
+    if(temporary(o)) return
+    const expand=pattern(o)===classification(o)
+    for(let i=0;i<(expand?o.w:1);i++) for(let j=0;j<(expand?o.h:1);j++)
+      anchors.add(keyOf([o.x+i,o.y-j]))
+  }
   function rebuildAnchors() {
     cachedReview=null
     delete $('asset').dataset.signature
     anchors.clear()
-    for (const o of objects.values()) if (!temporary(o)) anchors.add(keyOf([o.x,o.y]))
+    for (const o of objects.values()) addCoverage(o)
   }
   function cleanObject(o) {
     if (!validCoord(o.x) || !validCoord(o.y) || !validId(o.id) ||
@@ -1035,7 +1110,7 @@
   function boardCenter(cols,rows,offset,pitch) {
     return [Math.floor(cols/2)-Math.round(offset[0]/pitch),500-Math.floor(rows/2)+Math.round(offset[1]/pitch)]
   }
-  function project(data) {
+  function project(data,terrainOnly=false) {
     const {layout,selection,items}=data
     const {offset,readout,hierarchy}=layout
     const [width,height]=hierarchy[0].display
@@ -1043,26 +1118,39 @@
     const cols=Math.round(selection[0]/pitch), rows=Math.round(selection[1]/pitch)
     const aligned=n=>Math.abs(n-Math.round(n))*pitch<=0.5
     const grid=[selection[0]/pitch,selection[1]/pitch,...offset.map(n=>n/pitch)]
-    if (!pitch || Math.abs(width-1001*pitch)>0.5 || cols%2!==1 || rows%2!==1 ||
-        !grid.every(aligned)) return {reason:'Waiting for grid alignment'}
+    if (!pitch || Math.abs(width-1001*pitch)>0.5 || (!terrainOnly &&
+        (cols%2!==1 || rows%2!==1 || !grid.every(aligned)))) return {reason:'Waiting for grid alignment'}
     const center=boardCenter(cols,rows,offset,pitch)
-    if (!readout || keyOf(center)!==keyOf(readout)) return {reason:'Waiting for coordinate agreement',center}
-    if (data.truncated) return {reason:'Incomplete scan',center}
+    if (!terrainOnly && (!readout || keyOf(center)!==keyOf(readout))) return {reason:'Waiting for coordinate agreement',center}
+    if (data.truncated && !Array.isArray(data.buffer)) return {reason:'Incomplete scan',center}
     const sightings=[],nodeKeys=new Map()
-    for (const item of items) {
-      if (item.onBoard===false || !item.id || item.clipped || !item.natural[0] || !item.opacity) continue
+    for (const item of items.concat(data.buffer||[])) {
+      if (item.onBoard===false || !item.id || !item.natural[0] || !item.opacity) continue
       const rel=item.xy.map((n,i)=>(n-offset[i])/pitch)
       const span=item.display.map(n=>n/pitch)
       if (![...rel,...span].every(aligned) || span.some(n=>n<0.99)) continue
       const [w,h]=span.map(Math.round)
       const x=Math.round(rel[0]), y=500-Math.round(rel[1])
-      if (item.xy.some((n,i)=>n<-.5 || n+item.display[i]>selection[i]+.5)) continue
+      if (x<0||x+w>1001||y>500||y-h< -500) continue
+      if (item.onBoard!==true && item.xy.some((n,i)=>n<-.5 || n+item.display[i]>selection[i]+.5)) continue
       sightings.push({x,y,id:item.id,w,h,natural:item.natural,variant:item.variant,
-        layer:{order:item.order,z:item.z,parentZ:data.containers[item.parent]?.z||'auto'},
+        layer:{order:item.order,z:item.z,parentZ:data.containers?.[item.parent]?.z||'auto'},
         transform:[item.transform,item.rotate,item.scale].join(' ')})
       nodeKeys.set(objectKey(sightings[sightings.length-1]),item.node)
     }
     return {center,cols,rows,sightings,nodeKeys}
+  }
+
+  // During a scroll animation the camera can be between tiles. The board's
+  // own grid remains usable when multiple previously aligned anchors agree.
+  // This path never records a visit or derives a position from the camera.
+  function bufferedTerrain(data,prior) {
+    if(prior?.series!==data.series||!prior.present) return []
+    const frame=project(data,true)
+    if(frame.reason) return []
+    const terrain=frame.sightings.filter(o=>pattern(o))
+    const matching=new Set(terrain.filter(o=>prior.present.has(objectKey(o))).map(o=>keyOf([o.x,o.y])))
+    return matching.size>=3?terrain:[]
   }
 
   let importedMotion=null
@@ -1146,7 +1234,13 @@
     let lastFrame,prior,direction
     for (const sample of data.samples) {
       const state=sample.mapping?.state
-      if (!['aligned','recovered'].includes(state)) continue
+      if (!['aligned','recovered'].includes(state)) {
+        if(sample.mapping?.bufferedTerrain) for(const o of bufferedTerrain(sample,prior)) {
+          const id=objectKey(o)
+          if(!byKey.has(id)) byKey.set(id,{...cleanObject(o),views:1})
+        }
+        continue
+      }
       if (!Number.isSafeInteger(sample.series) || !Number.isFinite(sample.elapsedMs)) throw Error()
       const {center,labelAtMs}=sample.mapping
       if (!Array.isArray(center) || center.length!==2 || !center.every(validCoord)) throw Error()
@@ -1195,6 +1289,21 @@
       session.holdReason=frame.reason==='Waiting for coordinate agreement' && !data.layout.readout
         ? 'Scroll until the coordinate bar above the maze is visible.' : frame.reason
       data.mapping={state:frame.reason,center:frame.center}
+      const added=[]
+      for(const o of bufferedTerrain(data,priorView)) {
+        const id=objectKey(o)
+        if(objects.has(id)) continue
+        o.views=1
+        objects.set(id,o)
+        addCoverage(o)
+        added.push(o)
+      }
+      if(added.length) {
+        data.mapping.bufferedTerrain=added.length
+        session.newObjects+=added.length
+        scheduleWrite()
+        enqueueCloud([],added)
+      }
       return
     }
     const {center,sightings}=frame
@@ -1258,7 +1367,7 @@
       }
       o.views=1
       objects.set(key,o)
-      if (!temporary(o)) anchors.add(keyOf([o.x,o.y]))
+      addCoverage(o)
       session.newObjects++
     }
     if(cloud.on) {
@@ -1266,6 +1375,7 @@
       for(const o of sightings) cloud.liveIds.add(objectKey(o))
       enqueueCloud([here],sightings.map(o=>objects.get(objectKey(o))))
     }
+    session.buffered=data.buffer?.length||0
     data.mapping={state:'aligned',center,observations:sightings.length}
     if (before!==positions.size+objects.size) scheduleWrite()
   }
@@ -1280,7 +1390,7 @@
   function reviewData() {
     if (cachedReview && cachedReview.size===objects.size && cachedReview.visits===positions.size &&
         cachedReview.index===published && cachedReview.rev===revision) return cachedReview
-    const permanent=[], issues=new Map(), groups=new Map(), candidates=[]
+    const permanent=[], issues=new Map(), groups=new Map(), candidates=[], projected=new Set()
     const shared=new Map(),variants=new Map(),layers=[]
     for (const o of objects.values()) if (o.variant) {
       if (!variants.has(o.id)) variants.set(o.id,new Set())
@@ -1308,6 +1418,17 @@
       if (kind===kinds[0]) { unknown++; continue }
       permanent.push({...o,kind})
       if (published?.get(key)?.status==='conflict') flag(key,'Published conflict')
+      if (pattern(o)===kind && (o.w!==1 || o.h!==1)) {
+        for(let dx=0;dx<o.w;dx++) for(let dy=0;dy<o.h;dy++) {
+          const cell=keyOf([o.x+dx,o.y-dy])
+          projected.add(cell)
+          if(positions.has(cell)||coordinateOnly.has(cell)||published?.get(cell)?.walk===true)
+            flag(cell,'Check terrain against recorded movement')
+          if(!groups.has(cell)) groups.set(cell,new Set())
+          groups.get(cell).add(terrainKinds.get(kind))
+        }
+        continue
+      }
       if (o.w!==1 || o.h!==1) {
         flag(key,'Multi-cell graphic needs footprint review')
         continue
@@ -1336,7 +1457,8 @@
       if (types.size>1) flag(key,'Conflicting local terrain labels')
       if (!revision || !published || issues.has(key) || published.has(key)) continue
       const terrain=[...types][0]
-      candidates.push([...parseKey(key),terrain,null,0,terrain==='corridor'?true:blocked(terrain)?false:null,[],
+      const inferred=projected.has(key)||(shared.get(key)||[]).some(o=>pattern(o)===classification(o))
+      candidates.push([...parseKey(key),terrain,null,0,inferred?(positions.has(key)?true:null):terrain==='corridor'?true:blocked(terrain)?false:null,[],
         terrain==='possibleExit'?'uncertain':'preliminary'])
     }
     cachedReview={size:objects.size,visits:positions.size,index:published,rev:revision,
@@ -1793,7 +1915,7 @@
     showHint()
     const matches=[...objects.values()].filter(o=>o.id===id)
     $('kind').disabled=$('locate').disabled=$('placement').disabled=!matches.length
-    $('kind').value=labelsById.get(id)||kinds[0]
+    $('kind').value=labelsById.get(id)||pattern(matches[0]||{})||kinds[0]
     $('assetInfo').textContent=matches.length?id+' · '+matches.length+' placements · '+
       matches.filter(o=>o.override).length+' overrides':'No local graphics yet.'
     $('placement').replaceChildren()
@@ -1979,6 +2101,7 @@
       c && 'Unverified '+(published?stats.cells-stats.verified:'?')+' · Review '+(published?stats.review:stats.review+' local')+
         ' · Unseen '+stats.unseen,
       objects.size+' objects · '+new Set([...objects.values()].map(o=>o.id)).size+' asset IDs',
+      session && session.buffered!=null && session.buffered+' additional board images outside the visible scan',
       session && session.newObjects+' new objects · '+session.recovered+' recovered · '+session.held+' held frames · '+session.motion.diagonals.length+' diagonal transitions · '+session.motion.jumps.length+' larger jumps',
       coordinateOnly.size+' coordinate-only · awaiting aligned revisit',sourceStatus,storageWarning
     ].filter(Boolean).join('\n')
@@ -2033,7 +2156,7 @@
   function combinedReport() {
     inferLibrary()
     // Append compact diagnostic samples directly to avoid inflating them into a second object graph.
-    const fields={format:'ct-labyrinth-bundle/1',version:'5.0.2',readiness:readiness(),evidence:evidenceReview()}
+    const fields={format:'ct-labyrinth-bundle/1',version:'5.1.0',readiness:readiness(),evidence:evidenceReview()}
     return JSON.stringify(fields).slice(0,-1)+',"map":'+localReport()+',"catalogue":'+assetReport()+
       ',"publication":'+publicationReport()+',"unresolved":'+unresolvedReport()+
       ',"diagnostics":'+(samples.length?report():'null')+'}'
@@ -2071,17 +2194,19 @@
     for (const o of list) {
       const left=canvas.width/2+(o.x-(west+east)/2)*pitch
       const top=canvas.height/2+((north+south)/2-o.y)*pitch
-      const inferred=$('autoArt').checked && !o.override && !labelsById.has(o.id) &&
+      const inferred=$('autoArt').checked && !pattern(o) && !o.override && !labelsById.has(o.id) &&
         library.get(o.id)?.suggestion==='Floor' && !issues.has(keyOf([o.x,o.y]))
       const kind=inferred?'Floor':tileName(o)
       if (!tileName(o) || issues.has(keyOf([o.x,o.y]))) outline.push([left,top])
-      // A large sprite's footprint does not prove what occupies the other cells.
+      // Repeat only calibrated terrain, never an arbitrary sprite footprint.
       if (!kind) continue
       ctx.globalAlpha=inferred ? .55 : 1
+      const expand=pattern(o)===kind
+      for(let dx=0;dx<(expand?o.w:1);dx++) for(let dy=0;dy<(expand?o.h:1);dy++)
       for (const [fill,x,y,w,h] of tiles.get(kind)) {
-        const px=Math.round(left+x*pitch/12),py=Math.round(top+y*pitch/12)
+        const px=Math.round(left+(dx+x/12)*pitch),py=Math.round(top+(dy+y/12)*pitch)
         ctx.fillStyle=fill
-        ctx.fillRect(px,py,Math.round(left+(x+w)*pitch/12)-px,Math.round(top+(y+h)*pitch/12)-py)
+        ctx.fillRect(px,py,Math.round(left+(dx+(x+w)/12)*pitch)-px,Math.round(top+(dy+(y+h)/12)*pitch)-py)
       }
       drawn++
     }
@@ -2605,7 +2730,7 @@
     revisitKeys=new Set(coordinateOnly)
     liveTrail=newTrail()
     session={motion:newMotion(),revisited:[],accepted:0,held:0,recovered:0,newObjects:0,gaps:[]}
-    metrics={intentChanges:[],noMotion:[],skippedScans:0,fastChecks:0,version:'5.0.2',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
+    metrics={intentChanges:[],noMotion:[],skippedScans:0,fastChecks:0,version:'5.1.0',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
       crossings:[],passes:[],coordinateUpdates:[],graphicUpdates:[],scans:0}
     area.hidden=true
     recording=true
