@@ -1,0 +1,62 @@
+# Christmas Town — Labyrinth
+
+Standalone Cloudflare Worker for [RelaxSweety/Torn-Scripts](https://github.com/RelaxSweety/Torn-Scripts/tree/main/Christmas-Town). Run all commands from Christmas-Town on main. No TU infrastructure, D1, custom domains or routes are required.
+
+**Pending deployment and artwork.** The viewer leaves cells with no artwork transparent and opens Layers when all terrain graphics are missing. Enable Walkability, Coordinates or Uncertainty to inspect the data. [Legacy SVG](https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/maze.svg) remains available separately. Its colors represent classifications only.
+
+## Updating the map with ChatGPT
+
+1. Fetch current main and read data/map.json. Align new evidence to at least one known world coordinate and check adjacent boundaries. East increments X, north increments Y. Leave unmapped coordinates absent. Exclude temporary players, trail dots, interface elements and collection notes.
+2. Edit **data/map.json**. Add or reconcile observations by coordinate. Keep existing verified information when observations disagree. Mark the cell conflict, retain the current asset and classification, and append an entry to conflicts containing both observations. Resolve only with evidence. Update markers when supported.
+3. Reuse assets by ID. For new art, commit cleared PNGs under **assets/tiles/**, document redistribution rights in its README and update the assets table in **data/map.json** in the same commit. Always change the manifest for replacements, including a new filename. Do not add guessed graphics.
+4. Regenerate **maze.svg** if geometry, classifications or markers change. Review the diff, run tests, then commit the changed map files together on main. Never force push. If main advances, reconcile coordinates again before pushing.
+5. After deployment, open /revision and check its sha matches the map commit. Refresh / and compare /map.json. Use Fit for expanded bounds. No Worker redeploy for map updates. ChatGPT needs working GitHub write access for each update.
+
+```sh
+python src/map.py export > maze.next.svg && mv maze.next.svg maze.svg
+npm test
+git diff --stat
+```
+
+### Version 1 schema
+
+The top-level object has version 1, a tiles array, assets dictionary, markers object and conflicts array. The fields and grid keys document tuple order and direction. initialGeometry identifies the original SVG commit. Each tile is an eight-element array.
+
+| Index | Field | Values |
+| --- | --- | --- |
+| 0, 1 | x, y | Unique pair of safe integers, including negatives |
+| 2 | terrain | corridor, wall, obstacle, unknown or possibleExit |
+| 3 | asset | Base PNG ID or null if unavailable |
+| 4 | orientation | Clockwise degrees 0, 90, 180 or 270 |
+| 5 | walkable | true, false or null for unknown |
+| 6 | overlays | Ordered pairs [asset ID, clockwise degrees], drawn from bottom to top |
+| 7 | status | preliminary, uncertain, conflict or verified |
+
+Assets map opaque IDs to simple PNG filenames. Use a base floor and transparent layers for walls, obstacles, arrows and decorations where appropriate. All graphics cover one world cell. Markers.start and markers.latest are [x,y] pairs. Markers.exits is a list of such pairs. Each conflict has an at pair and an observations array of two or more public, plain-language descriptions. All data is public.
+
+### SVG interchange
+
+The original source is maze.svg at 61b38dba6c30733743472bf082d9c1bf7d22fd76. The original 17-pixel rectangles have an 18-pixel pitch. Top left pixel (137,1180) corresponds to world (340,365). Export preserves that transform even as bounds grow. To incorporate a legacy SVG edit, run `python src/map.py import maze.svg > candidate.json` and compare the candidate by coordinate to data/map.json. Manually reconcile additions and conflicts following the steps above, then export and test. Keep candidate.json out of the commit. Review grid anchors if the SVG format changes. The interchange is lossy for graphics, verification and walkability. Never replace enriched JSON wholesale. SVG-only commits still update the legacy link. The interactive site reads JSON exclusively.
+
+## Deployment
+
+Use Node 24, Python 3 and Wrangler 4. Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN through the environment secret manager. Confirm the intended account, Workers Scripts read/edit permission, enabled workers.dev subdomain, and an unused christmas-town-map name before first deployment. If occupied, pick an unused dedicated name in wrangler.toml. Never overwrite another service. No account secrets belong in Git or public/. The public directory is the static site bundled by Wrangler. src/ contains the Worker and offline converter.
+
+```sh
+npm test
+npx wrangler@4 deploy --dry-run
+npx wrangler@4 deploy
+```
+
+Record the workers.dev URL printed by the successful deployment. Test /, /map.json and /revision anonymously, including the cache headers on both dynamic responses. Check production with a second real map update and measure time from refresh to the new revision and visible assets. Verify on Torn PDA. To undo a map change, commit a restoration of the prior manifest, matching graphics and SVG together. Roll back application code only on this dedicated Worker.
+
+Each refresh checks GitHub's latest main commit touching data/map.json. The timestamp is that commit's committer date. The Worker fetches JSON by SHA. Browsers retrieve referenced PNGs directly from public raw GitHub at the same SHA. An incomplete download leaves the previous map with a warning. Each upstream fetch has a 4.5-second timeout. Concurrent checks share work in an isolate, immutable data is reused by SHA, and upstream errors trigger backoff. The rate binding allows 10 requests per IP per minute per Cloudflare location. Anonymous GitHub quotas are shared and may be exhausted under load. A dedicated optional GITHUB_READ_TOKEN Worker secret for read-only GitHub API access can increase quota. No polling. GitHub propagation delays remain possible.
+
+## QA record
+
+- Four Node tests passed. They cover SVG agreement, schema and dispute handling, simulated expansion in all directions, pinned revisions, headers, concurrent reads, request limits and failures. PNG validation has no production files to check yet.
+- 1,125 unique cells, X 338–372 and Y 362–428. Prior SVG be29456 contained 1,041 matching classifications. The current SVG adds 84. All cells remain unverified, including 52 unknown and one possible exit at (338,383). Start (343,367), latest (360,409). Walkability inferred from classifications. No duplicates observed. Original SVG unchanged.
+- Run `node tests/browser.cjs` with Playwright and Chromium available (set CHROMIUM to change the executable). Desktop 1280×800 and touch emulation 390×844 passed mouse and touch navigation, pinch, independent overlays, Fit, zoom, reload, refresh preservation, synthetic pixel sharpness and stale warning checks with intercepted requests. For 60 synthetic zoom frames with one repeated test PNG, median/p95 frame intervals were 16.6/19.3 ms desktop and 16.7/18.2 ms emulated touch. Full-screen behavior, physical devices, Torn PDA and large production artwork remain unverified.
+- Run `node --use-env-proxy --use-system-ca tests/live.js` against published main. The Worker module retrieved ec5b71a in 885 ms and 3f0952b in 711 ms immediately after the second push. The second revision added schema and origin metadata without modifying geometry. Neither measurement includes edge deployment or drawing. The ten-second end-to-end target is unverified.
+- Wrangler dry run passed. Local Wrangler served the shell and returned a controlled 503 with all no-store headers when local DNS failed. The Cloudflare credential was expired. No deployed URL, public Worker access, production update or live binding verification yet. No Cloudflare writes or TU changes. Review the configuration before deployment.
+- The [official wiki](https://wiki.torn.com/wiki/Christmas_Town) and [Torn terms](https://www.torn.com/rules.php#tab=terms_of_use&part=how_you_may_use_material_on_our_site) did not establish a reusable tile library. Obtain authorized full-resolution assets and references before comparing colors, shapes, texture, placement, alignment, proportions and transitions. No original visual fidelity is claimed.

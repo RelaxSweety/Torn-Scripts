@@ -95,6 +95,20 @@ async function run(browser,mobile){
     const data=g.getImageData(0,0,c.width,c.height).data
     return !g.imageSmoothingEnabled && data.includes(255) && data.every(x=>x===0||x===255)
   }))
+  const timings=await page.evaluate(async()=>{
+    const times=[]
+    let last=performance.now()
+    for(let i=0;i<60;i++){
+      document.querySelector('canvas').dispatchEvent(new WheelEvent('wheel',{deltaY:i%2?10:-10,clientX:200,clientY:300}))
+      await new Promise(r=>requestAnimationFrame(r))
+      const now=performance.now()
+      times.push(now-last)
+      last=now
+    }
+    times.sort((a,b)=>a-b)
+    return [times[29],times[56]].map(x=>x.toFixed(1))
+  })
+  console.log('Frame intervals, median and p95 (ms)',timings)
   const rendered=await hash()
   version=3
   await click('refresh')
