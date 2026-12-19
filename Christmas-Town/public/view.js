@@ -3,6 +3,7 @@ const $=id=>document.getElementById(id)
 const canvas=document.querySelector('canvas'), ctx=canvas.getContext('2d')
 const note=document.querySelector('output')
 const limit=(value,min,max)=>Math.max(min,Math.min(max,value))
+let selection,tap,autoFit=true
 let state,cx=0,cy=0,scale=16,w,h,ratio,frame
 const enabled=id=>$(id).checked
 
@@ -11,7 +12,8 @@ function fit() {
   const [left,right,bottom,top]=state.bounds
   cx=(left+right+1)/2
   cy=(bottom+top+1)/2
-  scale=Math.min(w/(right-left+2),h/(top-bottom+2),256)
+  autoFit=true
+  scale=Math.min(Math.max(1,w-24)/(right-left+1),Math.max(1,h-28)/(top-bottom+1),256)
   redraw()
 }
 
@@ -30,6 +32,46 @@ function prepare(map,images) {
 
 function redraw() {
   if(!frame) frame=requestAnimationFrame(draw)
+}
+
+// Original pixel tiles for published classifications without a custom base image.
+// Use the rounded shared cell edges so adjoining path tiles have no seams.
+function terrain(type,a,b,w,h,x,y) {
+  const rect=(color,l=0,t=0,r=12,bottom=12)=>{
+    const u=Math.round(w*l/12),v=Math.round(h*t/12)
+    ctx.fillStyle=color
+    ctx.fillRect(a+u,b+v,Math.round(w*r/12)-u,Math.round(h*bottom/12)-v)
+  }
+  const detail=scale>=15
+  if(type==='corridor' || type==='possibleExit') {
+    rect('#dcf0f6')
+    if(detail) {
+      const u=Math.abs(7*x+13*y)%6
+      rect('#f6ffff',1+u,2,4+u,3)
+      rect('#b9dbe7',8-u,9,10-u,10)
+    }
+  } else if(type==='wall') {
+    rect('#763a39')
+    rect('#c86552',0,0,12,10)
+    rect('#eb8c72',0,0,12,2)
+    if(detail) {
+      rect('#8d413c',0,5,12,6)
+      rect('#8d413c',5,0,6,5)
+      rect('#a44940',0,6,1,10)
+      rect('#db7661',1,6,12,7)
+    }
+  } else if(type==='obstacle') {
+    rect('#38344f')
+    rect('#645d84',1,4,11,11)
+    rect('#928bad',2,2,10,9)
+    rect('#c5c3dd',3,1,9,4)
+    rect('#ada7c7',2,4,5,7)
+  } else {
+    rect('#243744')
+    rect('#3a5260',2,8,4,10)
+    rect('#3a5260',5,5,7,7)
+    rect('#3a5260',8,2,10,4)
+  }
 }
 
 function draw() {
@@ -56,7 +98,7 @@ function draw() {
       else hi=mid
     }
     for(let i=lo;i<row.length && row[i][0]<=right;i++) {
-      const [x,,,id,angle,walk,layers,status]=row[i]
+      const [x,,type,id,angle,walk,layers,status]=row[i]
       const a=X(x),b=Y(y+1),dw=X(x+1)-a,dh=Y(y)-b
       if(!dw||!dh) continue
       function sprite(key,rotation) {
@@ -68,7 +110,8 @@ function draw() {
         ctx.drawImage(images.get(map.assets[key]),-.5,-.5,1,1)
         ctx.restore()
       }
-      sprite(id,angle)
+      if(id===null) terrain(type,a,b,dw,dh,x,y)
+      else sprite(id,angle)
       for(const layer of layers) sprite(...layer)
       if(enabled('uncertain') && status!=='verified') {
         ctx.strokeStyle=status==='conflict'?'#ff5161':'#ffbf5599'
@@ -91,10 +134,24 @@ function draw() {
         text(x+','+y,a+dw/2,b+dh/2,11)
     }
   }
-  const mark=([x,y],label)=>text(label,X(x+.5),Y(y+.5),17)
-  if(enabled('start')) mark(map.markers.start,'S')
-  if(enabled('latest')) mark(map.markers.latest,'P')
-  if(enabled('exits')) for(const p of map.markers.exits) mark(p,'?')
+  const mark=([x,y],label,color)=>{
+    const u=X(x+.5),v=Y(y+.5),size=11*ratio
+    ctx.beginPath()
+    ctx.arc(u,v,size,0,Math.PI*2)
+    ctx.fillStyle=color;ctx.fill()
+    ctx.lineWidth=2*ratio;ctx.strokeStyle='#09151f';ctx.stroke()
+    ctx.font='800 '+14*ratio+'px system-ui'
+    ctx.textAlign='center';ctx.textBaseline='middle'
+    ctx.fillStyle='#09151f';ctx.fillText(label,u,v)
+  }
+  if(enabled('start')) mark(map.markers.start,'S','#78e4c5')
+  if(enabled('latest')) mark(map.markers.latest,'P','#9dbdff')
+  if(enabled('exits')) for(const p of map.markers.exits) mark(p,'?','#ffd177')
+  if(selection) {
+    const [x,y]=selection
+    ctx.strokeStyle='#ffbe3f';ctx.lineWidth=2*ratio
+    ctx.strokeRect(X(x),Y(y+1),X(x+1)-X(x),Y(y)-Y(y+1))
+  }
 }
 
 async function refresh() {
@@ -108,11 +165,8 @@ async function refresh() {
     const {sha,base,updated,map}=await response.json()
     validate(map)
     const files=new Set()
-    const complete=map.tiles.some(t=>t[3]!==null)
-    let missing=0
     for(const [,,,id,,,layers] of map.tiles) {
-      if(id===null) missing++
-      else files.add(map.assets[id])
+      if(id!==null) files.add(map.assets[id])
       for(const [key] of layers) files.add(map.assets[key])
     }
     if(state?.sha!==sha) {
@@ -130,14 +184,13 @@ async function refresh() {
       }))
       const initial=!state
       state={...prepare(map,images),sha}
-      if(initial) {
-        if(!complete) $('walk').checked=true
-        fit()
-      }
+      if(initial) fit()
+      if(selection) inspect(...selection)
       redraw()
     }
     $('date').textContent='Updated '+new Date(updated).toLocaleString()
-    note.textContent=missing?'Artwork pending for '+missing+' tiles. Preliminary data · see Layers.':''
+    $('date').textContent+=' · '+map.tiles.length.toLocaleString()+' mapped cells'
+    note.textContent=''
   } catch {
     note.textContent=state?'Refresh failed. Displayed map may be outdated.':'Map unavailable. Try refreshing.'
   } finally {
@@ -150,9 +203,11 @@ function resize() {
   w=canvas.clientWidth;h=canvas.clientHeight
   ratio=Math.min(devicePixelRatio,2)
   canvas.width=Math.round(w*ratio); canvas.height=Math.round(h*ratio)
+  if(autoFit) fit()
   redraw()
 }
 function move(x,y,factor,dx=0,dy=0) {
+  autoFit=false
   const next=limit(scale*factor,Math.min(.001,scale),512)
   cx+=(x-w/2)/scale-(x+dx-w/2)/next
   cy-=(y-h/2)/scale-(y+dy-h/2)/next
@@ -169,20 +224,52 @@ function gesture() {
   return [(a.x+b.x)/2,(a.y+b.y)/2,Math.hypot(a.x-b.x,a.y-b.y)||1]
 }
 canvas.onpointerdown=e=>{
+  tap=pointers.size?null:{x:e.offsetX,y:e.offsetY}
   canvas.setPointerCapture(e.pointerId)
   pointers.set(e.pointerId,{x:e.offsetX,y:e.offsetY})
 }
 canvas.onpointermove=e=>{
   if(!pointers.has(e.pointerId)) return
+  if(tap) {
+    if(Math.hypot(e.offsetX-tap.x,e.offsetY-tap.y)<5) return
+    tap=null
+  }
   const [x,y,d]=gesture()
   pointers.set(e.pointerId,{x:e.offsetX,y:e.offsetY})
   const [u,v,s]=gesture()
   move(x,y,s/d,u-x,v-y)
 }
-canvas.onlostpointercapture=canvas.onpointerup=canvas.onpointercancel=e=>pointers.delete(e.pointerId)
+function inspect(x,y) {
+  const tile=state.rows.get(y)?.find(t=>t[0]===x)
+  const names={corridor:'Path',wall:'Wall',obstacle:'Rock',unknown:'Unknown',possibleExit:'Possible exit'}
+  const start=state.map.markers.start
+  selection=[x,y]
+  const name=tile?(start[0]===x && start[1]===y?'Start':names[tile[2]]):'Unmapped'
+  $('cell').textContent=x+', '+y+' · '+name+(tile && tile[7]!=='verified'?' · '+tile[7]:'')
+  redraw()
+}
+canvas.onlostpointercapture=canvas.onpointercancel=e=>{tap=null;pointers.delete(e.pointerId)}
+canvas.onpointerup=e=>{
+  if(tap && state && pointers.size===1)
+    inspect(Math.floor(cx+(e.offsetX-w/2)/scale),Math.floor(cy-(e.offsetY-h/2)/scale))
+  tap=null
+  pointers.delete(e.pointerId)
+}
+$('goStart').onclick=()=>{
+  if(!state) return
+  const [x,y]=state.map.markers.start
+  autoFit=false
+  scale=Math.max(scale,Math.min(36,w/11,h/10))
+  cx=x+.5;cy=y+.5
+  $('start').checked=true
+  inspect(x,y)
+}
+const menu=document.querySelector('details')
+document.addEventListener('pointerdown',e=>{if(!menu.contains(e.target)) menu.open=false})
+document.addEventListener('keydown',e=>{if(e.key==='Escape') menu.open=false})
 $('plus').onclick=()=>move(w/2,h/2,1.5)
 $('minus').onclick=()=>move(w/2,h/2,1/1.5)
-$('fit').onclick=fit
+$('fit').onclick=()=>{selection=null;$('cell').textContent='Tap a tile for details';fit()}
 $('full').onclick=async()=>{
   try {
     if(document.fullscreenElement) await document.exitFullscreen()

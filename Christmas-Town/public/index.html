@@ -2,21 +2,38 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Christmas Town — Labyrinth</title><link rel="stylesheet" href="/style.css"><script type="module" src="/view.js"></script></head>
 <body>
-<header><div><h1>Christmas Town — Labyrinth</h1><small id="date">Checking latest revision…</small> <small>· North ↑</small></div>
-<button id="refresh" aria-label="Refresh" title="Refresh">↻</button>
-<button id="full" aria-label="Full screen" title="Full screen">⛶</button></header>
-<main>
-<canvas aria-label="North-up labyrinth. Drag to pan and scroll or pinch to zoom."></canvas>
-<details><summary>Layers</summary>
+<header>
+<svg class="tree" viewBox="0 0 20 24" aria-hidden="true" shape-rendering="crispEdges">
+<path fill="#ffcf70" d="M9 0h2v2h2v2h-2v2H9V4H7V2h2zM8 20h4v4H8z"/>
+<path fill="#28ae90" d="M8 6h4v2h2v2h2v2h-2v2h3v2h-2v2h3v3H2v-3h3v-2H3v-2h3v-2H4v-2h2V8h2z"/>
+<path fill="#c5fff3" d="M8 6h4v2h2v2H6V8h2zM6 12h5v2H6zM3 18h4v2H3zM14 16h2v2h-2z"/>
+<path fill="#ff8470" d="M11 10h2v2h-2zM7 15h2v2H7zM12 18h2v2h-2z"/></svg>
+<div><small>CHRISTMAS TOWN</small><h1>Labyrinth</h1></div>
+<button id="refresh" aria-label="Refresh" title="Refresh"><svg viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0 0 5M20 4v6h-6"/></svg></button>
+<button id="full" aria-label="Full screen" title="Full screen"><svg viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></svg></button>
+<details><summary><svg viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>Layers</summary>
+<div class="menu">
+<strong>Map layers</strong>
+<label><input type="checkbox" id="legend" checked>Map key</label>
+<label><input type="checkbox" id="start" checked>Start</label>
+<label><input type="checkbox" id="exits" checked>Possible exits</label>
+<label><input type="checkbox" id="latest">Last published position</label>
 <label><input type="checkbox" id="coords">Coordinates</label>
-<label><input type="checkbox" id="legend">Legend</label>
 <label><input type="checkbox" id="uncertain">Uncertainty</label>
-<label><input type="checkbox" id="start">Start</label>
-<label><input type="checkbox" id="latest">Latest position</label>
-<label><input type="checkbox" id="exits">Possible exits</label>
-<label><input type="checkbox" id="walk">Walkability</label>
-</details>
-<aside hidden>North ↑ · S start · P latest · ? possible exit<br>Amber outline · preliminary or uncertain<br>Red outline · conflict<br>Solid line · walkable · Cross · blocked<br>Unmarked · walkability unknown</aside>
-<nav><button id="plus" aria-label="Zoom in">+</button><button id="minus" aria-label="Zoom out">−</button><button id="fit" aria-label="Reset view">Fit</button></nav>
+<label><input type="checkbox" id="walk">Walkability symbols</label>
+<p>Amber outlines mark preliminary or uncertain tiles. Red marks a conflict. A line means walkable and a cross means blocked.</p>
+<span id="date">Checking for updates…</span>
+</div></details>
+</header>
+<aside><span><i></i>Path</span><span><i></i>Wall</span><span><i></i>Rock</span><span><i></i>Unknown</span><span><b>?</b>Possible exit</span></aside>
+<main>
+<canvas aria-label="North-up labyrinth. Tap a cell for coordinates. Drag to pan and scroll or pinch to zoom."></canvas>
 <output role="status"></output>
-</main></body></html>
+</main>
+<footer>
+<div class="info"><span id="cell" aria-live="polite">Tap a tile for details</span><span>North ↑</span></div>
+<nav>
+<button id="goStart"><svg viewBox="0 0 24 24"><path d="M5 21V4q4-2 7 0t7 0v10q-4 2-7 0t-7 0"/></svg>Start</button>
+<button id="fit" aria-label="Reset view">Fit map</button>
+<button id="minus" aria-label="Zoom out">−</button><button id="plus" aria-label="Zoom in">+</button>
+</nav></footer></body></html>
