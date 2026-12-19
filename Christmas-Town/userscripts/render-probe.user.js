@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Christmas Town — Map rendering probe
 // @namespace    https://github.com/RelaxSweety/Torn-Scripts
-// @version      4.3.0
+// @version      4.4.0
 // @updateURL    https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
 // @downloadURL  https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
-// @description  Automatic Mapper v4.3 for the Labyrinth. Compare local observations with GitHub and export diagnostics.
+// @description  Automatic Mapper v4.4 for the Labyrinth. Compare local observations with GitHub and export diagnostics.
 // @match        https://www.torn.com/*
 // @match        https://torn.com/*
 // @run-at       document-idle
@@ -52,6 +52,8 @@
       #cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px}
       #cards button{padding:5px 1px;font-size:11px;overflow-wrap:anywhere}
       #cards svg{display:block;margin:2px auto;width:46px;height:36px}
+      #cards canvas{display:block;max-width:90%;max-height:54px;margin:auto}
+      #art{width:100%;background:#091522;image-rendering:pixelated}
       #cards small{margin:2px}
       #cards [data-group=temporary]{border-style:dashed}
       #catalogue small,#publication small{display:block;color:#bfd1e3;margin:6px 0}
@@ -61,8 +63,10 @@
     </style>
     <div id="highlights"></div><button id="open">Mapper</button>
     <section hidden>
-      <b>Labyrinth · Automatic Mapper v4.3</b>
+      <b>Labyrinth · Automatic Mapper v4.4</b>
       <p id="status" role="status">Only start inside the Labyrinth. Observations stay on this device.</p>
+      <label><input type="checkbox" id="visual"> Collect permitted board image previews</label>
+      <small>Optional · memory only until reload. Export separately only with permission.</small><br>
       <button id="start">Start recording</button><button id="stop" disabled>Stop recording</button>
       <button id="hide">Minimize</button>
       <p id="summary"></p>
@@ -79,8 +83,16 @@
         <p id="progress"></p><p id="cell">Tap the overview to inspect a coordinate.</p>
         <button id="fromCell" hidden>Inspect this stack</button>
       </details>
+      <details id="preview"><summary>Local graphics preview · North ↑</summary>
+        <canvas id="art" width="960" height="780"></canvas><p id="artStatus"></p>
+        <small>Unverified layer estimates. Blank areas lack usable previews. Temporary labels and suspected moving objects are hidden.</small>
+      </details>
       <details id="catalogue"><summary>Asset catalogue</summary>
         <p id="inventory"></p>
+        <button id="assetsJSON">View asset metadata</button>
+        <button id="saveAssets">Export asset catalogue</button>
+        <button id="saveImages" disabled>Export with previews</button>
+        <small id="assetStatus"></small>
         <button id="scan">Show visible graphics</button>
         <div id="gallery"></div>
         <small id="galleryHint">Scan while stationary to inspect the current viewport.</small>
@@ -111,6 +123,8 @@
         <small>Only classified permanent observations are included. Terrain suggestions require a current reference and manual review. No upload.</small>
         <button id="viewReview">View review JSON</button>
         <button id="saveReview">Export for review</button>
+        <button id="readyFile" disabled>Export proposed tiles</button>
+        <button id="pendingFile">Export unresolved observations</button>
       </details>
       <details id="connection"><summary>Connection diagnostics</summary><p id="network"></p></details>
       <button id="refresh">Check GitHub</button>
@@ -141,7 +155,7 @@
     if (!nodes.has(el)) nodes.set(el,++sequence)
     return nodes.get(el)
   }
-  const report=()=>'{"format":"ct-render-probe/3","units":"CSS px from viewport top left, right/down positive","network":'+JSON.stringify(sync)+',"adaptive":'+JSON.stringify({...metrics,recovered:session?.recovered,unresolvedGaps:session?.gaps})+',"samples":[\n'+samples.join(',\n')+'\n]}'
+  const report=()=>'{"format":"ct-render-probe/3","units":"CSS px from viewport top left, right/down positive","network":'+JSON.stringify(sync)+',"adaptive":'+JSON.stringify({...metrics,coordinateOnly:[...coordinateOnly].map(parseKey),revisited:session?.revisited,recovered:session?.recovered,unresolvedGaps:session?.gaps})+',"samples":[\n'+samples.join(',\n')+'\n]}'
   const hide = minimized => {
     panel.hidden = minimized
     $('open').hidden = !minimized
@@ -242,6 +256,68 @@
       gridShift:delta && delta.map(n=>round(n/30))}
   }
 
+  // No extra requests. Retain only board image metadata and optional origin-clean thumbnails.
+  const graphics=new Map(), thumbnails=new Map(), backgroundsSeen=new Map()
+  const previewKey=o=>o.variant || o.id
+  function cropFor(el,style) {
+    const w=el.naturalWidth,h=el.naturalHeight
+    const a=el.clientWidth,b=el.clientHeight
+    if (!w || !h || !a || !b) return null
+    const fit=style.objectFit
+    if (fit==='fill' || fit==='contain' || fit==='scale-down') return [0,0,w,h]
+    const scale=fit==='cover'?Math.max(a/w,b/h):1
+    const pos=style.objectPosition.split(' ')
+    if (pos.length!==2 || !pos.every(v=>/^-?[0-9.]+(%|px)$/.test(v))) return null
+    const rect=[w,h].map((size,i)=>{
+      const span=[a,b][i]/scale
+      const start=pos[i].endsWith('%')?(size-span)*parseFloat(pos[i])/100:-parseFloat(pos[i])/scale
+      return [Math.max(0,start),Math.min(size,start+span)-Math.max(0,start)]
+    })
+    return rect.every(r=>r[1]>0)?[rect[0][0],rect[1][0],rect[0][1],rect[1][1]].map(round):null
+  }
+  function rememberGraphic(el,item,style) {
+    if (!item.onBoard || !item.id || item.clipped || !item.opacity || !el.complete || !el.naturalWidth) return
+    const crop=cropFor(el,style)
+    const variant=item.id+':'+item.natural.join('x')+':'+(crop?crop.join(','):'unknown')
+    item.variant=variant
+    const existing=graphics.get(variant)
+    if (existing && (!$('visual').checked || thumbnails.has(variant) || existing.unavailable || !crop || thumbnails.size>=128)) return
+    if (!existing && graphics.size>=512) return
+    const url=new URL(el.currentSrc||el.src,document.baseURI)
+    const file=url.pathname.split('/').pop()
+    const torn=/(^|\.)torn\.com$/.test(url.hostname)
+    const entry={id:item.id,variant,source:torn?'Torn':'external',
+      filename:torn && /^[a-z0-9_-]{1,48}\.(png|webp|gif|jpg|jpeg|svg)$/i.test(file)?file:null,
+      natural:item.natural,crop,display:item.display,fit:item.objectFit,position:item.objectPosition}
+    graphics.set(variant,entry)
+    delete $('asset').dataset.signature
+    if (!$('visual').checked || !crop || thumbnails.size>=128) return
+    try {
+      const canvas=document.createElement('canvas')
+      const scale=Math.min(1,96/Math.max(crop[2],crop[3]))
+      canvas.width=Math.max(1,Math.round(crop[2]*scale))
+      canvas.height=Math.max(1,Math.round(crop[3]*scale))
+      const ctx=canvas.getContext('2d')
+      ctx.imageSmoothingEnabled=false
+      ctx.drawImage(el,...crop,0,0,canvas.width,canvas.height)
+      ctx.getImageData(0,0,1,1) // Discard cross-origin tainted canvases.
+      thumbnails.set(variant,canvas)
+    } catch { entry.unavailable=true }
+  }
+  function rememberBackground(style,r) {
+    const match=style.backgroundImage.match(/^url\("([^"]+)"\)$/)
+    if (!match || backgroundsSeen.size>=512) return
+    const id=assetId({currentSrc:match[1]})
+    if (!id) return
+    const size=style.backgroundSize,position=style.backgroundPosition
+    const pair=value=>/^-?[0-9.]+px -?[0-9.]+px$/.test(value)?value.split(' ').map(parseFloat):null
+    const offset=pair(position),sheet=pair(size)
+    const display=[round(r.width),round(r.height)]
+    const crop=offset && offset.every(v=>v<=0)?[-offset[0],-offset[1],...display]:null
+    const entry={id,size,position,sheetCssPx:sheet,cropCssPx:crop,display,repeat:style.backgroundRepeat}
+    backgroundsSeen.set(JSON.stringify(entry),entry)
+  }
+
   function inspect() {
     const items = [], containers = [], parents = new Map()
     function container(el,depth=0) {
@@ -304,6 +380,7 @@
         items.push({...describe(el,r,style),node:identity(el),onBoard:board.contains(el),id:assetId(el),natural:[el.naturalWidth,el.naturalHeight],
           parent,order:items.length,hitRank:rank<0?null:rank,
           clipped:overlap<r.width*r.height-0.1,objectFit:style.objectFit,objectPosition:style.objectPosition})
+        rememberGraphic(el,items[items.length-1],style)
       }
       inspected++
       const w = Math.round(r.width), h = Math.round(r.height)
@@ -314,6 +391,7 @@
       }
       if (tag === 'img') images++
       if (style.backgroundImage.includes('url(')) {
+        if (board.contains(el)) rememberBackground(style,r)
         cssImages++
         backgrounds.add(style.backgroundImage)
         offsets.add(style.backgroundPosition)
@@ -400,7 +478,10 @@
     const r=el.getBoundingClientRect()
     if (!r.width || !r.height || r.height>65 || r.width>box.width+32 || r.bottom>box.top+3 ||
         r.bottom<box.top-65 || r.left>=box.right || r.right<=box.left || r.bottom<=0) return null
-    const m=el.innerText?.trim().match(/^(?:x\s*[:=]?\s*)?(-?\d{1,5})\s*[,;|]\s*(?:y\s*[:=]?\s*)?(-?\d{1,5})$/i)
+    return numericPair(el.innerText)
+  }
+  function numericPair(text) {
+    const m=text?.trim().match(/^(?:x\s*[:=]?\s*)?(-?\d{1,5})\s*[,;|]\s*(?:y\s*[:=]?\s*)?(-?\d{1,5})$/i)
     return m ? [+m[1],+m[2]] : null
   }
   function readout(box) {
@@ -491,7 +572,10 @@
   const objectKey=o=>[o.x,o.y,o.id,o.w,o.h,o.transform].join('|')
   const known=()=>new Set([...positions,...anchors])
 
-  const labelsById=new Map()
+  const coordinateOnly=new Set(), labelsById=new Map()
+  const uncertain=o=>!!(o.changed || o.ambiguous)
+  const evidence=o=>o.ambiguous?'Multiple sprite variants':o.changed?'Possibly temporary or moving':
+    o.views>=2?'Repeated at fixed anchor':'Insufficient repeat evidence'
   const kinds=['Unclassified','Corridor','Wall','Obstacle','Floor','Decoration','Possible exit','Temporary','Player','Footprint']
   let cachedReview=null
   const classification=o=>o.override || labelsById.get(o.id) || kinds[0]
@@ -511,6 +595,10 @@
         !/^[\w ,.%()+-]+$/.test(o.transform)) throw Error()
     const {x,y,id,w,h,transform}=o
     const result={x,y,id,w,h,transform}
+    if (typeof o.variant==='string' && o.variant.startsWith(id+':') && /^img-[0-9a-f]{16}:\d+x\d+:(unknown|[0-9.,]{1,80})$/.test(o.variant)) result.variant=o.variant
+    if (Number.isSafeInteger(o.views) && o.views>0) result.views=o.views
+    if (o.changed===true) result.changed=true
+    if (o.ambiguous===true) result.ambiguous=true
     if (o.override!==undefined) {
       if (!kinds.includes(o.override)) throw Error()
       result.override=o.override
@@ -527,19 +615,29 @@
         data.grid?.north!=='+y' || data.grid?.anchor!=='top left')) throw Error()
     if (!Array.isArray(data.positions) || !Array.isArray(data.objects) ||
         (data.temporaryObjects!==undefined && !Array.isArray(data.temporaryObjects))) throw Error()
-    const points=data.positions.map(pair=>{
+    const point=pair=>{
       if (stored) pair=parseKey(pair)
       if (!Array.isArray(pair) || pair.length!==2 || !pair.every(validCoord)) throw Error()
       return keyOf(pair)
-    })
+    }
+    const points=data.positions.map(point)
+    const pendingPoints=(data.coordinateOnly||[]).map(point)
     const items=data.objects.concat(data.temporaryObjects||[]).map(cleanObject)
     const tags=Object.entries(data.classifications||{})
     if (tags.some(([id,label])=>!validId(id) || !kinds.includes(label))) throw Error()
-    return {points,items,tags}
+    return {points,items,tags,pendingPoints}
   }
-  function mergeObservations({points,items,tags}) {
-    for (const key of points) positions.add(key)
-    for (const o of items) if (!objects.has(objectKey(o))) objects.set(objectKey(o),o)
+  function mergeObservations({points,items,tags,pendingPoints}) {
+    for (const key of points) { positions.add(key); coordinateOnly.delete(key) }
+    for (const key of pendingPoints) if (!positions.has(key)) coordinateOnly.add(key)
+    for (const o of items) {
+      const key=objectKey(o),existing=objects.get(key)
+      if (!existing) { objects.set(key,o); continue }
+      if (o.changed) existing.changed=true
+      if (o.ambiguous || (existing.variant && o.variant && existing.variant!==o.variant)) existing.ambiguous=true
+      if (o.variant && !existing.variant) existing.variant=o.variant
+      if (o.views) existing.views=Math.max(existing.views||0,o.views)
+    }
     for (const [id,label] of tags) if (!labelsById.has(id)) labelsById.set(id,label)
     rebuildAnchors()
   }
@@ -553,7 +651,7 @@
   function persist() {
     try {
       mergeLocal()
-      localStorage.setItem(storageKey,JSON.stringify({version:4,positions:[...positions],
+      localStorage.setItem(storageKey,JSON.stringify({version:4,positions:[...positions],coordinateOnly:[...coordinateOnly],
         objects:[...objects.values()],classifications:Object.fromEntries(labelsById)}))
       storageWarning=''
     } catch { storageWarning='Storage unavailable · export before leaving' }
@@ -716,6 +814,9 @@
 
   // Calibration observed in the Labyrinth: X starts at the board's left
   // edge, Y increases north from its midpoint. Check the label independently.
+  function boardCenter(cols,rows,offset,pitch) {
+    return [Math.floor(cols/2)-Math.round(offset[0]/pitch),500-Math.floor(rows/2)+Math.round(offset[1]/pitch)]
+  }
   function project(data) {
     const {layout,selection,items}=data
     const {offset,readout,hierarchy}=layout
@@ -726,10 +827,10 @@
     const grid=[selection[0]/pitch,selection[1]/pitch,...offset.map(n=>n/pitch)]
     if (!pitch || Math.abs(width-1001*pitch)>0.5 || cols%2!==1 || rows%2!==1 ||
         !grid.every(aligned)) return {reason:'Waiting for grid alignment'}
-    const center=[Math.floor(cols/2)-Math.round(offset[0]/pitch),500-Math.floor(rows/2)+Math.round(offset[1]/pitch)]
+    const center=boardCenter(cols,rows,offset,pitch)
     if (!readout || keyOf(center)!==keyOf(readout)) return {reason:'Waiting for coordinate agreement',center}
     if (data.truncated) return {reason:'Incomplete scan',center}
-    const sightings=[]
+    const sightings=[],nodeKeys=new Map()
     for (const item of items) {
       if (item.onBoard===false || !item.id || item.clipped || !item.natural[0] || !item.opacity) continue
       const rel=item.xy.map((n,i)=>(n-offset[i])/pitch)
@@ -738,11 +839,12 @@
       const [w,h]=span.map(Math.round)
       const x=Math.round(rel[0]), y=500-Math.round(rel[1])
       if (item.xy.some((n,i)=>n<-.5 || n+item.display[i]>selection[i]+.5)) continue
-      sightings.push({x,y,id:item.id,w,h,natural:item.natural,
+      sightings.push({x,y,id:item.id,w,h,natural:item.natural,variant:item.variant,
         layer:{order:item.order,z:item.z,parentZ:data.containers[item.parent]?.z||'auto'},
         transform:[item.transform,item.rotate,item.scale].join(' ')})
+      nodeKeys.set(objectKey(sightings[sightings.length-1]),item.node)
     }
-    return {center,cols,rows,sightings}
+    return {center,cols,rows,sightings,nodeKeys}
   }
 
   function observe(data,frame=project(data)) {
@@ -762,12 +864,48 @@
     previous={series:data.series,center,at:data.elapsedMs}
     current={center,cols:frame.cols,rows:frame.rows}
     const before=positions.size+objects.size
-    positions.add(keyOf(center))
+    const here=keyOf(center)
+    if (coordinateOnly.delete(here)) {
+      if (revisitKeys.has(here))
+        session.revisited.push(center)
+      scheduleWrite()
+    }
+    positions.add(here)
+    // Compare only consecutive complete views. Disappearance may also mean occlusion.
+    const present=new Set(sightings.map(objectKey))
+    const moved=new Set()
+    const landed=priorView?.series!==data.series || priorView.here!==here
+    if (priorView?.series===data.series && sightings.length && !data.items.some(i=>i.onBoard && !i.natural[0])) {
+      const left=center[0]-Math.floor(frame.cols/2),top=center[1]+Math.floor(frame.rows/2)
+      for (const key of priorView.present) {
+        const o=objects.get(key)
+        if (!present.has(key) && o.x>=left && o.x+o.w<=left+frame.cols && o.y<=top && o.y-o.h>=top-frame.rows) {
+          o.changed=true
+          const node=priorView.nodeKeys.get(key)
+          const match=sightings.find(next=>next.id===o.id && frame.nodeKeys.get(objectKey(next))===node)
+          if (match) moved.add(objectKey(match))
+          cachedReview=null
+          scheduleWrite()
+        }
+      }
+    }
+    priorView={series:data.series,here,present,nodeKeys:frame.nodeKeys}
     session.accepted++
     for (const o of sightings) {
       const key=objectKey(o)
+      if (moved.has(key)) {
+        o.changed=true
+        if (objects.has(key)) objects.get(key).changed=true
+      }
       if (objects.has(key)) {
-        if (!objects.get(key).natural) {
+        const old=objects.get(key)
+        if (landed || !old.views) { old.views=(old.views||0)+1; scheduleWrite() }
+        if (old.variant && o.variant && old.variant!==o.variant) {
+          old.ambiguous=true
+          cachedReview=null
+          scheduleWrite()
+        }
+        if (!old.natural || (!old.variant && o.variant)) {
           Object.assign(objects.get(key),o)
           cachedReview=null
           delete $('asset').dataset.signature
@@ -775,6 +913,7 @@
         }
         continue
       }
+      o.views=1
       objects.set(key,o)
       if (!temporary(o)) anchors.add(keyOf([o.x,o.y]))
       session.newObjects++
@@ -794,7 +933,11 @@
     if (cachedReview && cachedReview.size===objects.size && cachedReview.visits===positions.size &&
         cachedReview.index===published && cachedReview.rev===revision) return cachedReview
     const permanent=[], issues=new Map(), groups=new Map(), candidates=[]
-    const shared=new Map()
+    const shared=new Map(),variants=new Map()
+    for (const o of objects.values()) if (o.variant) {
+      if (!variants.has(o.id)) variants.set(o.id,new Set())
+      variants.get(o.id).add(o.variant)
+    }
     let unknown=0,transient=0
     function flag(key,reason) {
       if (!issues.has(key)) issues.set(key,new Set())
@@ -809,6 +952,9 @@
       const kind=classification(o)
       if (temporary(o)) { transient++; continue }
       const key=keyOf([o.x,o.y])
+      if (!o.override && variants.get(o.id)?.size>1)
+        flag(key,'Multiple crops for this ID · confirm placement individually')
+      if (uncertain(o)) flag(key,evidence(o)+' · inspect before publishing')
       shared.set(key,(shared.get(key)||0)+1)
       if (kind===kinds[0]) { unknown++; continue }
       permanent.push({...o,kind})
@@ -821,6 +967,7 @@
       if (!terrain) continue
       if (!groups.has(key)) groups.set(key,new Set())
       groups.get(key).add(terrain)
+      if (blocked(terrain) && coordinateOnly.has(key)) flag(key,'Coordinate readout needs confirmation before blocking')
       if (blocked(terrain) && positions.has(key)) flag(key,'Visited position labelled blocked locally')
       const cell=published?.get(key)
       if (cell && cell.type!=='unknown' && cell.type!==terrain) flag(key,'Local and published terrain disagree')
@@ -860,6 +1007,7 @@
   function refreshReview() {
     if (!$('publication').open) return
     const {permanent,unknown,transient,issues,candidates}=reviewData()
+    $('readyFile').disabled=!revision || !candidates.length
     $('ready').textContent=[permanent.length+' permanent · '+transient+' temporary · '+unknown+' unclassified',
       issues.size+' coordinates to review · '+candidates.length+' proposed additions',
       revision?'Base '+revision.slice(0,8):'Check GitHub to enable terrain suggestions.'].join('\n')
@@ -1097,9 +1245,7 @@
   function showStack(x,y) {
     const key=keyOf([x,y])
     const layers=objectsAt(x,y)
-    const z=n=>Number(n)||0
-    layers.sort((a,b)=>z(a.layer?.parentZ)-z(b.layer?.parentZ) ||
-      z(a.layer?.z)-z(b.layer?.z) || z(a.layer?.order)-z(b.layer?.order))
+    layers.sort(layerOrder)
     $('stackInfo').textContent=[key,layers.length+' overlapping bounds · estimated back to front',
       ...(reviewData().issues.get(key)||[])].join('\n')
     $('stack').replaceChildren()
@@ -1126,6 +1272,7 @@
     $('placementInfo').textContent=[classification(o)+' · '+(temporary(o)?'temporary':classification(o)===kinds[0]?'needs classification':'permanent'),
       'NW '+o.x+','+o.y+' → SE '+(o.x+o.w-1)+','+(o.y-o.h+1)+' · '+o.w+'×'+o.h,
       o.natural?'Original '+o.natural.join('×')+' px':'Original dimensions unknown',
+      evidence(o)+' · '+(o.views||0)+' recorded views',
       'Transform · '+o.transform].join('\n')
     // Limit button count for unusually large imported footprints.
     const w=Math.min(16,o.w),h=Math.min(16,o.h)
@@ -1154,14 +1301,14 @@
     if (preferred && objects.get(preferred)?.id===id) $('placement').value=preferred
     describePlacement()
   }
-  // Metadata-only silhouettes give an offline size comparison without storing game art.
+  // Fall back to a footprint outline when no permitted thumbnail exists.
   function drawCards() {
     const groups=new Map()
     for (const o of objects.values()) {
       const group=temporary(o)?'temporary':classification(o)===kinds[0]?'unknown':'permanent'
       const filter=$('filter').value
       if (filter!=='all' && filter!==group && !(filter==='multi' && o.w*o.h>1)) continue
-      const key=[o.id,o.w,o.h,classification(o)].join()
+      const key=[previewKey(o),o.w,o.h,classification(o)].join()
       if (!groups.has(key)) groups.set(key,{o,group,n:0})
       groups.get(key).n++
     }
@@ -1184,7 +1331,12 @@
       icon.append(path)
       const info=document.createElement('small')
       info.textContent=o.w+'×'+o.h+' · '+classification(o)
-      card.append(icon,info)
+      const thumb=thumbnails.get(previewKey(o))
+      if (thumb) {
+        const copy=thumb.cloneNode()
+        copy.getContext('2d').drawImage(thumb,0,0)
+        card.append(copy,info)
+      } else card.append(icon,info)
       card.onclick=()=>chooseObject(o)
       $('cards').append(card)
     }
@@ -1231,7 +1383,10 @@
 
 
   function updatePanel() {
-    $('file').disabled=recording
+    $('file').disabled=$('visual').disabled=recording
+    $('saveImages').disabled=!thumbnails.size
+    $('assetStatus').textContent=graphics.size+' image variants · '+thumbnails.size+' previews · '+backgroundsSeen.size+' CSS backgrounds'
+    if (!panel.hidden && $('preview').open && !recording) renderArt()
     if (!panel.hidden) { drawOverview(); catalogue(); refreshReview() }
     const c=coverage()
     const summary=c?(synced?'':'Last aligned · ')+keyOf(current.center)+' · '+c.label:'Waiting for aligned position'
@@ -1244,11 +1399,11 @@
         ' · Unseen '+stats.unseen,
       objects.size+' objects · '+new Set([...objects.values()].map(o=>o.id)).size+' asset IDs',
       session && session.newObjects+' new objects · '+session.recovered+' recovered · '+session.held+' held frames · '+session.gaps.length+' gaps',
-      sourceStatus,storageWarning
+      coordinateOnly.size+' coordinate-only · awaiting aligned revisit',sourceStatus,storageWarning
     ].filter(Boolean).join('\n')
     $('coverage').textContent=c?c.lines.join('\n'):'No synchronized position yet'
-    $('forget').disabled=recording || (!positions.size && !objects.size)
-    $('exportMap').disabled=$('viewMap').disabled=!positions.size && !objects.size
+    $('forget').disabled=recording || (!positions.size && !objects.size && !coordinateOnly.size && !graphics.size)
+    $('exportMap').disabled=$('viewMap').disabled=!positions.size && !objects.size && !coordinateOnly.size
     $('open').textContent=recording?(view?'● '+(synced?keyOf(current.center)+' · '+c.label:'Syncing')+
       (sync.state==='current'?'':published?' · STALE':' · Local')+' · '+samples.length:'Waiting for map'):'Mapper'
   }
@@ -1258,11 +1413,92 @@
     return JSON.stringify({format:'ct-labyrinth-observations/4',network:sync,
       classifications:Object.fromEntries(labelsById),temporaryObjects:[...objects.values()].filter(o=>temporary(o)),grid:{east:'+x',north:'+y',anchor:'top left'},
       status:'unverified',publishedRevision:revision,latest:current,coverage:coverage()?.stats,
-      session,positions:[...positions].map(parseKey),objects:active,
+      session,coordinateOnly:[...coordinateOnly].map(parseKey),positions:[...positions].map(parseKey),objects:active,
       assetCounts:count(active.map(o=>o.id)),
       conflicts:[...reviewData().issues].map(([key,reasons])=>({at:parseKey(key),reasons:[...reasons]})),
       review:published?[...positions].filter(k=>published.get(k)?.walk===false).map(parseKey):null},null,2)
   }
+  function assetReport(includePixels=false) {
+    const groups=new Map()
+    for (const o of objects.values()) {
+      if (!groups.has(o.id)) groups.set(o.id,[])
+      groups.get(o.id).push({...o,kind:classification(o),evidence:evidence(o)})
+    }
+    // Exact thumbnail matches are review hints only. Never transfer a label across IDs.
+    const byPixels=new Map()
+    for (const [variant,canvas] of thumbnails) {
+      const png=canvas.toDataURL('image/png')
+      if (!byPixels.has(png)) byPixels.set(png,[])
+      byPixels.get(png).push(variant)
+    }
+    return JSON.stringify({format:'ct-labyrinth-assets/1',matchingPreviews:[...byPixels.values()].filter(ids=>ids.length>1),status:'local identification only',
+      assets:[...groups].map(([id,placements])=>({id,default:labelsById.get(id)||kinds[0],
+        placements:placements.sort(layerOrder)})),
+      images:[...graphics.values()].map(entry=>({...entry,
+        preview:includePixels?thumbnails.get(entry.variant)?.toDataURL('image/png'):undefined})),
+      backgrounds:[...backgroundsSeen.values()]},null,2)
+  }
+  $('assetsJSON').onclick=()=>displayReport(assetReport())
+  $('saveAssets').onclick=()=>download('labyrinth-assets.json',assetReport())
+  $('saveImages').onclick=()=>download('labyrinth-previews.json',assetReport(true))
+  $('readyFile').onclick=()=>{
+    const {candidates}=reviewData()
+    if (!revision || !candidates.length) return
+    download('labyrinth-proposals.json',JSON.stringify({format:'ct-labyrinth-proposals/1',
+      status:'manual review required',baseRevision:revision,candidateTiles:candidates},null,2))
+  }
+  $('pendingFile').onclick=()=>{
+    const {issues}=reviewData()
+    const observations=[...objects.values()].filter(o=>!temporary(o) &&
+      (classification(o)===kinds[0] || issues.has(keyOf([o.x,o.y])) || !revision))
+    download('labyrinth-unresolved.json',JSON.stringify({format:'ct-labyrinth-unresolved/1',
+      baseRevision:revision,coordinateOnly:[...coordinateOnly].map(parseKey),gaps:session?.gaps||[],
+      review:[...issues].map(([key,reasons])=>({at:parseKey(key),reasons:[...reasons]})),
+      observations:observations.map(o=>({...o,kind:classification(o),evidence:evidence(o)}))},null,2))
+  }
+
+  function layerOrder(a,b) {
+    const z=n=>Number(n)||0
+    return z(a.layer?.parentZ)-z(b.layer?.parentZ) ||
+      z(a.layer?.z)-z(b.layer?.z) || z(a.layer?.order)-z(b.layer?.order)
+  }
+  function renderArt() {
+    const canvas=$('art')
+    let ctx
+    try { ctx=canvas.getContext('2d') } catch {}
+    if (!ctx) { $('artStatus').textContent='Canvas preview unavailable.'; return }
+    ctx.clearRect(0,0,canvas.width,canvas.height)
+    const list=[...objects.values()].filter(o=>!temporary(o) && !uncertain(o)).sort(layerOrder)
+    let west=Infinity,east=-Infinity,north=-Infinity,south=Infinity
+    for (const o of list) {
+      west=Math.min(west,o.x);east=Math.max(east,o.x+o.w)
+      north=Math.max(north,o.y);south=Math.min(south,o.y-o.h)
+    }
+    const pitch=Math.min(96,canvas.width/(east-west),canvas.height/(north-south))
+    let drawn=0
+    ctx.imageSmoothingEnabled=false
+    for (const o of list) {
+      const image=thumbnails.get(previewKey(o))
+      if (!image) continue
+      const w=pitch*o.w,h=pitch*o.h
+      ctx.save()
+      ctx.translate(canvas.width/2+(o.x+o.w/2-(west+east)/2)*pitch,
+        canvas.height/2+((north+south)/2-o.y+o.h/2)*pitch)
+      // Draw ordinary 2D flips and rotations about the observed bounding box centre.
+      const matrix=o.transform.match(/^matrix\(([^)]+)\)/)
+      if (matrix) {
+        const [a,b,c,d]=matrix[1].split(',').map(Number)
+        const u=Math.hypot(a,b),v=Math.hypot(c,d)
+        if (u && v && Number.isFinite(u+v)) ctx.transform(a/u,b/u,c/v,d/v,0,0)
+      }
+      ctx.drawImage(image,-w/2,-h/2,w,h)
+      ctx.restore()
+      drawn++
+    }
+    $('artStatus').textContent=drawn+' of '+list.length+' eligible placements drawn. '+
+      (recording?'Stop to refresh. ': '')+(drawn?'':'Enable permitted previews before recording and revisit the area.')
+  }
+  $('preview').ontoggle=()=>{ if ($('preview').open) renderArt() }
   function download(filename,content) {
     const link=document.createElement('a')
     link.href=URL.createObjectURL(new Blob([content],{type:'application/json'}))
@@ -1280,6 +1516,13 @@
     try {
       localStorage.removeItem(storageKey)
       labelsById.clear()
+      coordinateOnly.clear()
+      graphics.clear()
+      thumbnails.clear()
+      backgroundsSeen.clear()
+      $('cards').replaceChildren()
+      $('artStatus').textContent=''
+      $('art').width=960
       cachedReview=null
       $('gallery').replaceChildren()
       $('galleryHint').textContent='Scan while stationary to inspect the current viewport.'
@@ -1317,7 +1560,7 @@
   // Input only schedules observations. It never supplies a direction or a cell.
   const HOLD=350, TAIL=1250, WINDOW=3000
   const presses=new Map()
-  let metrics,raf=0,until=0,writeTimer=0,labelNode=null,labelChanged=false
+  let priorView,revisitKeys,metrics,raf=0,until=0,writeTimer=0,labelNode=null,labelChanged=false
   let labels=[],waiting=[],priorLabel=null,priorOffset=null,gridPoint=null,motion=null
   let lastInput=null,lastGraphic=null,settleTimer=0,passedPoint=null
   const elapsed=()=>Math.round(performance.now()-started)
@@ -1391,23 +1634,36 @@
   window.addEventListener('blur',cancelInputs)
   window.addEventListener('pagehide',()=>{cancelInputs(); flush()})
 
-  const labelObserver=new MutationObserver(()=>{
+  const labelObserver=new MutationObserver(records=>{
     if (!recording || !view) return
     labelChanged=true
-    noteLabel(labelPair(labelNode,view.getBoundingClientRect()))
+    const latest=labelPair(labelNode,view.getBoundingClientRect())
+    // Multiple plain-text replacements may arrive together before the next animation frame.
+    if (latest) for (const record of records) {
+      const text=record.type==='characterData'?record.oldValue:
+        record.addedNodes.length===1 && record.addedNodes[0].nodeType===3?record.addedNodes[0].data:null
+      noteLabel(numericPair(text))
+    }
+    noteLabel(latest)
     boost()
   })
   function watchLabel(el) {
     if (el===labelNode) return
     labelObserver.disconnect()
     labelNode=el
-    if (el) labelObserver.observe(el,{childList:true,characterData:true,subtree:true})
+    if (el) labelObserver.observe(el,{childList:true,characterData:true,characterDataOldValue:true,subtree:true})
   }
   function noteLabel(pair) {
     if (!pair || keyOf(pair)===priorLabel) return
     priorLabel=keyOf(pair)
     const at=elapsed()
     labels.push({key:priorLabel,at})
+    if (!positions.has(priorLabel)) {
+      if (coordinateOnly.has(priorLabel)) revisitKeys.add(priorLabel)
+      coordinateOnly.add(priorLabel)
+      cachedReview=null
+      scheduleWrite()
+    }
     if (metrics) metrics.coordinateUpdates.push({at,position:pair,afterInputMs:lastInput===null?null:at-lastInput})
   }
   function closeMotion() {
@@ -1588,11 +1844,14 @@
     }
     if (labelChanged) noteLabel(labelPair(labelNode,r))
     const fractional=offset.some(n=>Math.abs(n-Math.round(n*1000/b.height)*b.height/1000)>.5)
+    const pitch=b.height/1000
+    const mismatch=priorLabel && priorLabel!==keyOf(boardCenter(Math.round(r.width/pitch),Math.round(r.height/pitch),offset,pitch))
     if (!force && last && !crossing) {
       if (fractional && motion && now-started-motion.last<180) return
-      if (!labelChanged && now-lastCheck<(dirty?90:synced?600:180)) return
+      if (!labelChanged && now-lastCheck<(mismatch?45:dirty?90:synced?600:180)) return
     }
     labelChanged=false
+    if (mismatch && now-lastCheck<180) metrics.fastChecks++
     metrics.scans++
     lastCheck=now
     dirty=false
@@ -1658,8 +1917,10 @@
     baseline=known()
     current=previous=null
     synced=false
-    session={accepted:0,held:0,recovered:0,newObjects:0,gaps:[]}
-    metrics={version:'4.3.0',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
+    priorView=null
+    revisitKeys=new Set(coordinateOnly)
+    session={revisited:[],accepted:0,held:0,recovered:0,newObjects:0,gaps:[]}
+    metrics={fastChecks:0,version:'4.4.0',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
       crossings:[],passes:[],coordinateUpdates:[],graphicUpdates:[],scans:0}
     area.hidden=true
     recording=true
