@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Christmas Town — Map rendering probe
 // @namespace    https://github.com/RelaxSweety/Torn-Scripts
-// @version      4.4.0
+// @version      4.5.0
 // @updateURL    https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
 // @downloadURL  https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
-// @description  Automatic Mapper v4.4 for the Labyrinth. Compare local observations with GitHub and export diagnostics.
+// @description  Automatic Mapper v4.5 for the Labyrinth. Compare local observations with GitHub and export diagnostics.
 // @match        https://www.torn.com/*
 // @match        https://torn.com/*
 // @run-at       document-idle
@@ -52,7 +52,7 @@
       #cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px}
       #cards button{padding:5px 1px;font-size:11px;overflow-wrap:anywhere}
       #cards svg{display:block;margin:2px auto;width:46px;height:36px}
-      #cards canvas{display:block;max-width:90%;max-height:54px;margin:auto}
+      #cards svg.tile{width:42px;height:42px;shape-rendering:crispEdges}
       #art{width:100%;background:#091522;image-rendering:pixelated}
       #cards small{margin:2px}
       #cards [data-group=temporary]{border-style:dashed}
@@ -63,10 +63,8 @@
     </style>
     <div id="highlights"></div><button id="open">Mapper</button>
     <section hidden>
-      <b>Labyrinth · Automatic Mapper v4.4</b>
+      <b>Labyrinth · Automatic Mapper v4.5</b>
       <p id="status" role="status">Only start inside the Labyrinth. Observations stay on this device.</p>
-      <label><input type="checkbox" id="visual"> Collect permitted board image previews</label>
-      <small>Optional · memory only until reload. Export separately only with permission.</small><br>
       <button id="start">Start recording</button><button id="stop" disabled>Stop recording</button>
       <button id="hide">Minimize</button>
       <p id="summary"></p>
@@ -85,13 +83,14 @@
       </details>
       <details id="preview"><summary>Local graphics preview · North ↑</summary>
         <canvas id="art" width="960" height="780"></canvas><p id="artStatus"></p>
-        <small>Unverified layer estimates. Blank areas lack usable previews. Temporary labels and suspected moving objects are hidden.</small>
+        <label><input id="artReview" type="checkbox"> Outline unclassified and disputed anchors</label>
+        <small>Original symbols at observed anchors. Amber outlines indicate review. Unexplored areas stay dark. Temporary and moving graphics are hidden.</small>
       </details>
       <details id="catalogue"><summary>Asset catalogue</summary>
         <p id="inventory"></p>
         <button id="assetsJSON">View asset metadata</button>
         <button id="saveAssets">Export asset catalogue</button>
-        <button id="saveImages" disabled>Export with previews</button>
+        <small>Choose a default label to apply the corresponding original tile to every matching ID. Placement overrides win.</small>
         <small id="assetStatus"></small>
         <button id="scan">Show visible graphics</button>
         <div id="gallery"></div>
@@ -256,9 +255,8 @@
       gridShift:delta && delta.map(n=>round(n/30))}
   }
 
-  // No extra requests. Retain only board image metadata and optional origin-clean thumbnails.
-  const graphics=new Map(), thumbnails=new Map(), backgroundsSeen=new Map()
-  const previewKey=o=>o.variant || o.id
+  // Geometry and anonymous identifiers only. Never read or copy game pixels.
+  const graphics=new Map(), backgroundsSeen=new Map()
   function cropFor(el,style) {
     const w=el.naturalWidth,h=el.naturalHeight
     const a=el.clientWidth,b=el.clientHeight
@@ -280,29 +278,9 @@
     const crop=cropFor(el,style)
     const variant=item.id+':'+item.natural.join('x')+':'+(crop?crop.join(','):'unknown')
     item.variant=variant
-    const existing=graphics.get(variant)
-    if (existing && (!$('visual').checked || thumbnails.has(variant) || existing.unavailable || !crop || thumbnails.size>=128)) return
-    if (!existing && graphics.size>=512) return
-    const url=new URL(el.currentSrc||el.src,document.baseURI)
-    const file=url.pathname.split('/').pop()
-    const torn=/(^|\.)torn\.com$/.test(url.hostname)
-    const entry={id:item.id,variant,source:torn?'Torn':'external',
-      filename:torn && /^[a-z0-9_-]{1,48}\.(png|webp|gif|jpg|jpeg|svg)$/i.test(file)?file:null,
-      natural:item.natural,crop,display:item.display,fit:item.objectFit,position:item.objectPosition}
-    graphics.set(variant,entry)
-    delete $('asset').dataset.signature
-    if (!$('visual').checked || !crop || thumbnails.size>=128) return
-    try {
-      const canvas=document.createElement('canvas')
-      const scale=Math.min(1,96/Math.max(crop[2],crop[3]))
-      canvas.width=Math.max(1,Math.round(crop[2]*scale))
-      canvas.height=Math.max(1,Math.round(crop[3]*scale))
-      const ctx=canvas.getContext('2d')
-      ctx.imageSmoothingEnabled=false
-      ctx.drawImage(el,...crop,0,0,canvas.width,canvas.height)
-      ctx.getImageData(0,0,1,1) // Discard cross-origin tainted canvases.
-      thumbnails.set(variant,canvas)
-    } catch { entry.unavailable=true }
+    if (graphics.has(variant) || graphics.size>=512) return
+    graphics.set(variant,{id:item.id,variant,natural:item.natural,crop,display:item.display,
+      fit:item.objectFit,position:item.objectPosition})
   }
   function rememberBackground(style,r) {
     const match=style.backgroundImage.match(/^url\("([^"]+)"\)$/)
@@ -576,7 +554,7 @@
   const uncertain=o=>!!(o.changed || o.ambiguous)
   const evidence=o=>o.ambiguous?'Multiple sprite variants':o.changed?'Possibly temporary or moving':
     o.views>=2?'Repeated at fixed anchor':'Insufficient repeat evidence'
-  const kinds=['Unclassified','Corridor','Wall','Obstacle','Floor','Decoration','Possible exit','Temporary','Player','Footprint']
+  const kinds=['Unclassified','Corridor','Wall','Obstacle','Floor','Water','Decoration','Entrance','Exit','Possible exit','Temporary','Player','Footprint']
   let cachedReview=null
   const classification=o=>o.override || labelsById.get(o.id) || kinds[0]
   const temporary=o=>['Temporary','Player','Footprint'].includes(classification(o))
@@ -1301,14 +1279,92 @@
     if (preferred && objects.get(preferred)?.id===id) $('placement').value=preferred
     describePlacement()
   }
-  // Fall back to a footprint outline when no permitted thumbnail exists.
+  // Each original 12×12 design is a list of integer rectangles, back to front.
+  // Share the same recipes between the SVG picker and the north-up canvas.
+  function makeTile(kind) {
+    const rects=[]
+    const put=(color,x=0,y=0,w=1,h=1)=>rects.push([color,x,y,w,h])
+    const snow='#f4ffff',shade='#9cc7dc',ink='#15293c',gold='#ffd565'
+    switch (kind) {
+      case 'Corridor':
+        put('#d1eaf2',0,0,12,12)
+        put(snow,0,0,5,1); put(snow,1,1,2); put(snow,7,7,4); put(snow,9,6)
+        put(shade,2,9,2); put(shade,3,8); put(shade,8,3,2)
+        break
+      case 'Floor':
+        put('#41745a',0,0,12,12)
+        for (const [x,y] of [[1,4],[8,3],[5,10]]) {
+          put('#265448',x,y,3); put('#99c872',x+1,y-2,1,2); put('#79ac67',x+2,y-1)
+        }
+        break
+      case 'Wall':
+        put(ink,0,0,12,12)
+        for (let y=0;y<12;y+=4) for (let x=y===4?-3:0;x<12;x+=6) {
+          const left=Math.max(x,0),width=Math.min(12,x+5)-left
+          put('#884456',left,y,width,3); put('#cf7469',left,y,width)
+          put('#a9545c',left,y+1,width)
+        }
+        put(snow,0,0,12); put(shade,0,1,4); put(snow,9,1,2)
+        break
+      case 'Water':
+        put('#1b547d',0,0,12,12)
+        for (const [x,y] of [[0,2],[6,6],[2,10]]) {
+          put('#308fc1',x,y,6,2); put('#86e4ee',x+1,y,3); put('#bfeefb',x+4,y-1,2)
+        }
+        break
+      case 'Obstacle':
+        put(ink,1,4,10,7); put(ink,3,2,6,2)
+        put('#53637c',2,4,8,6); put('#8492a6',3,3,5,5)
+        put('#adbcd0',3,4,2,3); put('#39455d',7,8,3,2)
+        put(snow,3,1,6,2); put(snow,2,3,8); put(shade,6,4,3)
+        break
+      case 'Decoration':
+        put('#704237',5,9,2,3)
+        for (let i=0;i<3;i++) {
+          const x=4-i,y=2+i*3
+          put('#12483f',x-1,y+1,14-2*x,2); put('#338769',x,y,12-2*x,2)
+          put(snow,x,y,12-2*x); put('#ed5360',i===1?7:4,y+1)
+        }
+        put(gold,5,0,2,2); put(gold,4,1,4); put(gold,8,9)
+        break
+      case 'Entrance':
+      case 'Exit':
+      case 'Possible exit': {
+        const trim=kind==='Entrance'?'#6de0bb':kind==='Exit'?gold:'#e69eff'
+        put(ink,1,3,10,9); put(ink,3,1,6,2)
+        put(trim,2,3,8,8); put(trim,3,2,6); put(ink,4,4,4,7)
+        put(snow,3,1,6); put(trim,1,11,10)
+        if (kind==='Possible exit') {
+          put(trim,5,5,2); put(trim,6,6); put(trim,5,7); put(trim,5,9)
+        } else {
+          const y=kind==='Exit'?5:9,dir=kind==='Exit'?1:-1
+          put(snow,5,5,2,5); put(snow,4,y+dir,4)
+        }
+        break
+      }
+    }
+    return rects
+  }
+  const tiles=new Map(kinds.map(kind=>[kind,makeTile(kind)]).filter(([,rects])=>rects.length))
+  const tileName=o=>tiles.has(classification(o))?classification(o):null
+  function tileIcon(kind) {
+    const icon=document.createElementNS(svgNS,'svg')
+    icon.setAttribute('class','tile')
+    icon.setAttribute('viewBox','0 0 12 12')
+    for (const [fill,x,y,width,height] of tiles.get(kind)) {
+      const rect=document.createElementNS(svgNS,'rect')
+      for (const [key,value] of Object.entries({fill,x,y,width,height})) rect.setAttribute(key,value)
+      icon.append(rect)
+    }
+    return icon
+  }
   function drawCards() {
     const groups=new Map()
     for (const o of objects.values()) {
       const group=temporary(o)?'temporary':classification(o)===kinds[0]?'unknown':'permanent'
       const filter=$('filter').value
       if (filter!=='all' && filter!==group && !(filter==='multi' && o.w*o.h>1)) continue
-      const key=[previewKey(o),o.w,o.h,classification(o)].join()
+      const key=[o.variant||o.id,o.w,o.h,classification(o)].join()
       if (!groups.has(key)) groups.set(key,{o,group,n:0})
       groups.get(key).n++
     }
@@ -1331,12 +1387,7 @@
       icon.append(path)
       const info=document.createElement('small')
       info.textContent=o.w+'×'+o.h+' · '+classification(o)
-      const thumb=thumbnails.get(previewKey(o))
-      if (thumb) {
-        const copy=thumb.cloneNode()
-        copy.getContext('2d').drawImage(thumb,0,0)
-        card.append(copy,info)
-      } else card.append(icon,info)
+      card.append(tileName(o)?tileIcon(tileName(o)):icon,info)
       card.onclick=()=>chooseObject(o)
       $('cards').append(card)
     }
@@ -1383,9 +1434,8 @@
 
 
   function updatePanel() {
-    $('file').disabled=$('visual').disabled=recording
-    $('saveImages').disabled=!thumbnails.size
-    $('assetStatus').textContent=graphics.size+' image variants · '+thumbnails.size+' previews · '+backgroundsSeen.size+' CSS backgrounds'
+    $('file').disabled=recording
+    $('assetStatus').textContent=graphics.size+' image variants · '+backgroundsSeen.size+' CSS backgrounds · metadata only'
     if (!panel.hidden && $('preview').open && !recording) renderArt()
     if (!panel.hidden) { drawOverview(); catalogue(); refreshReview() }
     const c=coverage()
@@ -1418,29 +1468,20 @@
       conflicts:[...reviewData().issues].map(([key,reasons])=>({at:parseKey(key),reasons:[...reasons]})),
       review:published?[...positions].filter(k=>published.get(k)?.walk===false).map(parseKey):null},null,2)
   }
-  function assetReport(includePixels=false) {
+  function assetReport() {
     const groups=new Map()
     for (const o of objects.values()) {
       if (!groups.has(o.id)) groups.set(o.id,[])
-      groups.get(o.id).push({...o,kind:classification(o),evidence:evidence(o)})
+      groups.get(o.id).push({...o,kind:classification(o),genericTile:tileName(o),evidence:evidence(o)})
     }
-    // Exact thumbnail matches are review hints only. Never transfer a label across IDs.
-    const byPixels=new Map()
-    for (const [variant,canvas] of thumbnails) {
-      const png=canvas.toDataURL('image/png')
-      if (!byPixels.has(png)) byPixels.set(png,[])
-      byPixels.get(png).push(variant)
-    }
-    return JSON.stringify({format:'ct-labyrinth-assets/1',matchingPreviews:[...byPixels.values()].filter(ids=>ids.length>1),status:'local identification only',
+    return JSON.stringify({format:'ct-labyrinth-assets/1',status:'local identification only',
       assets:[...groups].map(([id,placements])=>({id,default:labelsById.get(id)||kinds[0],
         placements:placements.sort(layerOrder)})),
-      images:[...graphics.values()].map(entry=>({...entry,
-        preview:includePixels?thumbnails.get(entry.variant)?.toDataURL('image/png'):undefined})),
+      images:[...graphics.values()],
       backgrounds:[...backgroundsSeen.values()]},null,2)
   }
   $('assetsJSON').onclick=()=>displayReport(assetReport())
   $('saveAssets').onclick=()=>download('labyrinth-assets.json',assetReport())
-  $('saveImages').onclick=()=>download('labyrinth-previews.json',assetReport(true))
   $('readyFile').onclick=()=>{
     const {candidates}=reviewData()
     if (!revision || !candidates.length) return
@@ -1474,30 +1515,34 @@
       west=Math.min(west,o.x);east=Math.max(east,o.x+o.w)
       north=Math.max(north,o.y);south=Math.min(south,o.y-o.h)
     }
-    const pitch=Math.min(96,canvas.width/(east-west),canvas.height/(north-south))
+    const span=Math.min(96,canvas.width/(east-west),canvas.height/(north-south))
+    const pitch=span>=12?12*Math.floor(span/12):span
+    const issues=reviewData().issues
+    const outline=[]
     let drawn=0
-    ctx.imageSmoothingEnabled=false
     for (const o of list) {
-      const image=thumbnails.get(previewKey(o))
-      if (!image) continue
-      const w=pitch*o.w,h=pitch*o.h
-      ctx.save()
-      ctx.translate(canvas.width/2+(o.x+o.w/2-(west+east)/2)*pitch,
-        canvas.height/2+((north+south)/2-o.y+o.h/2)*pitch)
-      // Draw ordinary 2D flips and rotations about the observed bounding box centre.
-      const matrix=o.transform.match(/^matrix\(([^)]+)\)/)
-      if (matrix) {
-        const [a,b,c,d]=matrix[1].split(',').map(Number)
-        const u=Math.hypot(a,b),v=Math.hypot(c,d)
-        if (u && v && Number.isFinite(u+v)) ctx.transform(a/u,b/u,c/v,d/v,0,0)
+      const left=canvas.width/2+(o.x-(west+east)/2)*pitch
+      const top=canvas.height/2+((north+south)/2-o.y)*pitch
+      const kind=tileName(o)
+      if (!kind || issues.has(keyOf([o.x,o.y]))) outline.push([left,top])
+      // A large sprite's footprint does not prove what occupies the other cells.
+      if (!kind) continue
+      for (const [fill,x,y,w,h] of tiles.get(kind)) {
+        const px=Math.round(left+x*pitch/12),py=Math.round(top+y*pitch/12)
+        ctx.fillStyle=fill
+        ctx.fillRect(px,py,Math.round(left+(x+w)*pitch/12)-px,Math.round(top+(y+h)*pitch/12)-py)
       }
-      ctx.drawImage(image,-w/2,-h/2,w,h)
-      ctx.restore()
       drawn++
     }
+    if ($('artReview').checked) {
+      ctx.strokeStyle='#ffb449'
+      ctx.lineWidth=Math.min(3,pitch/6)
+      for (const [x,y] of outline) ctx.strokeRect(x+pitch/12,y+pitch/12,pitch*5/6,pitch*5/6)
+    }
     $('artStatus').textContent=drawn+' of '+list.length+' eligible placements drawn. '+
-      (recording?'Stop to refresh. ': '')+(drawn?'':'Enable permitted previews before recording and revisit the area.')
+      (recording?'Stop to refresh. ': '')+(drawn?'':'Assign labels in Asset catalogue to see original tiles.')
   }
+  $('artReview').onchange=renderArt
   $('preview').ontoggle=()=>{ if ($('preview').open) renderArt() }
   function download(filename,content) {
     const link=document.createElement('a')
@@ -1518,7 +1563,6 @@
       labelsById.clear()
       coordinateOnly.clear()
       graphics.clear()
-      thumbnails.clear()
       backgroundsSeen.clear()
       $('cards').replaceChildren()
       $('artStatus').textContent=''
@@ -1920,7 +1964,7 @@
     priorView=null
     revisitKeys=new Set(coordinateOnly)
     session={revisited:[],accepted:0,held:0,recovered:0,newObjects:0,gaps:[]}
-    metrics={fastChecks:0,version:'4.4.0',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
+    metrics={fastChecks:0,version:'4.5.0',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
       crossings:[],passes:[],coordinateUpdates:[],graphicUpdates:[],scans:0}
     area.hidden=true
     recording=true
