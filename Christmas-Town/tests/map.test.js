@@ -70,3 +70,10 @@ test('tile files are PNGs on one square grid',()=>{
     assert.equal(png.readUInt32BE(20),dimension)
   }
 })
+
+test('bundled map works independently of the live refresh limit',async()=>{
+  const response=await worker.fetch(new Request('https://test/snapshot.json'),{REFRESH_LIMIT:{limit:()=>({success:false})}})
+  assert.equal(response.status,200)
+  assert.match(response.headers.get('cache-control'),/no-store/)
+  assert.deepEqual(await response.json(),data)
+})

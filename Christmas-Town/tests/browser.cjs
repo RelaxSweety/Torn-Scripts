@@ -12,6 +12,7 @@ async function run(browser,mobile){
   let version=1,count=0,png
   if(!site) await page.route('**/*',async route=>{
     const path=new URL(route.request().url()).pathname
+    if(path==='/snapshot.json') return route.fulfill({json:map})
     if(path==='/map.json'){
       count++
       if(version===3) return route.fulfill({status:503})
@@ -164,6 +165,25 @@ async function run(browser,mobile){
   await page.reload()
   await page.waitForFunction(()=>document.querySelector('output').textContent==='' && document.querySelector('#date').textContent.startsWith('Updated'))
   assert.equal(count,5)
+  await settle()
+  const normal=await hash()
+  version=3
+  for(const label of ['Saved','Backup map']){
+    if(label==='Backup map') await page.evaluate(()=>localStorage.clear())
+    await page.reload()
+    await page.waitForFunction(()=>document.querySelector('output').textContent.includes('outdated'))
+    await settle()
+    assert((await page.textContent('#date')).startsWith(label))
+    assert(normal===await hash())
+  }
+  await click('goStart')
+  const zoomed=await hash()
+  assert(zoomed!==normal)
+  version=1
+  await click('refresh')
+  await page.waitForFunction(()=>!document.querySelector('output').textContent)
+  await settle()
+  assert(zoomed===await hash())
   assert.deepEqual(errors,[])
   console.log(mobile?'Touch':'Desktop','passed')
   await page.close()

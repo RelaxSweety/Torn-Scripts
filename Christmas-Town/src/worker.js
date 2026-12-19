@@ -1,3 +1,4 @@
+import snapshot from '../data/map.json' with {type:'json'}
 import {validate} from '../public/schema.js'
 
 const headers = {
@@ -20,7 +21,7 @@ async function upstream(url,token) {
     retry=Date.now()+Math.min(300,wait)*1000
     if(res.headers.get('x-ratelimit-remaining')==='0')
       retry=Math.max(retry,Number(res.headers.get('x-ratelimit-reset'))*1000)
-    throw Error('Upstream unavailable')
+    throw Error('Upstream '+new URL(url).hostname+' HTTP '+res.status)
   }
   return res.json()
 }
@@ -42,6 +43,8 @@ export default {
   async fetch(request,env) {
     const path=new URL(request.url).pathname
     if(request.method!=='GET') return new Response(null,{status:405,headers})
+    // Independent of GitHub availability and the refresh quota. Never a live revision.
+    if(path==='/snapshot.json') return Response.json(snapshot,{headers})
     if(path!=='/map.json' && path!=='/revision') {
       const r=await env.STATIC.fetch(request)
       const out=new Response(r.body,r)
@@ -54,7 +57,8 @@ export default {
       pending ??= current(env).finally(()=>{pending=null})
       const {map,...revision}=await pending
       return Response.json(path==='/revision'?revision:{...revision,map},{headers})
-    } catch {
+    } catch (error) {
+      console.warn('Map refresh failed',/^Upstream [a-z.]+ HTTP [0-9]{3}$/.test(error.message) ? error.message : error.name)
       retry=Math.max(retry,Date.now()+3000)
       return Response.json({error:'Cannot confirm the latest map.'},{status:503,headers})
     }

@@ -102,7 +102,7 @@ function draw() {
       const a=X(x),b=Y(y+1),dw=X(x+1)-a,dh=Y(y)-b
       if(!dw||!dh) continue
       function sprite(key,rotation) {
-        if(key===null) return
+        if(key===null || !images.has(map.assets[key])) return
         ctx.save()
         ctx.translate(a+dw/2,b+dh/2)
         ctx.scale(dw,dh)
@@ -110,7 +110,7 @@ function draw() {
         ctx.drawImage(images.get(map.assets[key]),-.5,-.5,1,1)
         ctx.restore()
       }
-      if(id===null) terrain(type,a,b,dw,dh,x,y)
+      if(id===null || !images.has(map.assets[id])) terrain(type,a,b,dw,dh,x,y)
       else sprite(id,angle)
       for(const layer of layers) sprite(...layer)
       if(enabled('uncertain') && status!=='verified') {
@@ -154,6 +154,31 @@ function draw() {
   }
 }
 
+// Render classifications even when remote artwork or GitHub is unavailable.
+const savedKey='labyrinth.confirmed.v1'
+function showBackup(map,label) {
+  validate(map)
+  state=prepare(map,new Map())
+  fit()
+  $('date').textContent=label+' · '+map.tiles.length.toLocaleString()+' mapped cells'
+}
+async function backup() {
+  try {
+    const saved=JSON.parse(localStorage.getItem(savedKey))
+    if(saved) {
+      showBackup(saved.map,'Saved '+new Date(saved.updated).toLocaleString())
+      return
+    }
+  } catch {} // Storage may be unavailable in a private webview.
+  const controller=new AbortController()
+  const timer=setTimeout(()=>controller.abort(),5000)
+  try {
+    const response=await fetch('/snapshot.json',{cache:'no-store',signal:controller.signal})
+    if(!response.ok) throw Error()
+    showBackup(await response.json(),'Backup map')
+  } finally { clearTimeout(timer) }
+}
+
 async function refresh() {
   $('refresh').disabled=true
   note.textContent='Checking for updates…'
@@ -188,11 +213,19 @@ async function refresh() {
       if(selection) inspect(...selection)
       redraw()
     }
+    try { localStorage.setItem(savedKey,JSON.stringify({map,updated})) } catch {}
     $('date').textContent='Updated '+new Date(updated).toLocaleString()
     $('date').textContent+=' · '+map.tiles.length.toLocaleString()+' mapped cells'
     note.textContent=''
   } catch {
-    note.textContent=state?'Refresh failed. Displayed map may be outdated.':'Map unavailable. Try refreshing.'
+    if(!state) {
+      try { await backup() } catch {
+        $('date').textContent='Map unavailable'
+        note.textContent='Map could not load. Check your connection and tap refresh.'
+        return
+      }
+    }
+    note.textContent='Couldn’t check for updates. Map may be outdated.'
   } finally {
     clearTimeout(timer)
     $('refresh').disabled=false
