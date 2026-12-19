@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Christmas Town — Map rendering probe
 // @namespace    https://github.com/RelaxSweety/Torn-Scripts
-// @version      5.0.1
+// @version      5.0.2
 // @updateURL    https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
 // @downloadURL  https://raw.githubusercontent.com/RelaxSweety/Torn-Scripts/main/Christmas-Town/userscripts/render-probe.user.js
-// @description  Automatic Mapper v5.0.1 for the Labyrinth. Optional signed D1 uploads, coverage and private diagnostic exports.
+// @description  Automatic Mapper v5.0.2 for the Labyrinth. Optional signed D1 uploads, coverage and private diagnostic exports.
 // @match        https://www.torn.com/*
 // @match        https://torn.com/*
 // @run-at       document-idle
@@ -64,7 +64,7 @@
     </style>
     <div id="highlights"></div><button id="open">Mapper</button>
     <section hidden>
-      <b>Labyrinth · Automatic Mapper v5.0.1</b>
+      <b>Labyrinth · Automatic Mapper v5.0.2</b>
       <p id="status" role="status">Only start inside the Labyrinth. Diagnostics stay local. Check Cloud sync for upload status.</p>
       <button id="start">Start recording</button><button id="stop" disabled>Stop recording</button>
       <button id="hide">Minimize</button>
@@ -72,10 +72,14 @@
         <p>Enable to queue new aligned visits, tile fingerprints and labels for owner review. Diagnostics, images and game credentials stay local.</p>
         <button id="cloudToggle" disabled>Enable uploads</button><button id="cloudSend" disabled>Sync now</button>
         <p id="cloudStatus" role="status">Off · local recording only</p>
+        <button id="cloudHistory" disabled>Include existing local map</button>
+        <div id="cloudPreview" hidden>
+          <p id="cloudDetails"></p>
+          <button id="cloudConfirm">Upload for private review</button><button id="cloudCancel">Cancel</button>
+        </div>
         <div>Public pairing code</div><b id="deviceCode" style="user-select:all"></b>
         <button id="copyCode" disabled>Copy code</button>
         <p>Send this public code to the map owner for approval. This site's scripts can access its browser storage. Use a trusted device.</p>
-        <button id="cloudHistory" disabled>Include existing local map</button>
       </details>
       <p id="summary"></p>
       <button id="bundle" disabled>Export everything</button><button id="viewBundle" disabled>View combined JSON</button>
@@ -724,6 +728,7 @@
   function cloudControls(){
     $('cloudToggle').textContent=cloud.on?'Pause uploads':'Enable uploads'
     $('cloudSend').disabled=$('cloudHistory').disabled=!cloud.on
+    $('cloudPreview').hidden=true
     $('deviceCode').textContent=cloud.code||''
     $('copyCode').disabled=!cloud.code
   }
@@ -786,7 +791,9 @@
       }
       cloud.stage='invalid confirmation'
       const result=JSON.parse(response.responseText??await response.text())
-      if(result.accepted!==rows.length||result.device!==cloud.code) throw Error()
+      if(result.accepted!==rows.length||result.device!==cloud.code||!Number.isSafeInteger(result.stored)||
+         result.stored<rows.length) throw Error()
+      cloud.stored=result.stored
       return true
     } finally {clearTimeout(timeout)}
   }
@@ -801,7 +808,7 @@
       const count=await storeRequest('outbox','readonly',s=>s.count())
       const keys=cloud.ready?await storeRequest('outbox','readonly',s=>s.getAllKeys(null,80)):[]
       cloud.stage='signing'
-      if((!cloud.ready||keys.length) && !await postCloud(keys.map(k=>JSON.parse(k)))) {
+      if(!await postCloud(keys.map(k=>JSON.parse(k)))) {
         cloud.ready=false
         cloudText('Awaiting owner approval · '+count+' queued. Share only the public code below.')
         planUpload(60000)
@@ -812,7 +819,8 @@
       if(keys.length) await storeRequest('outbox','readwrite',s=>{for(const k of keys) s.delete(k)})
       cloud.delay=3000
       const left=await storeRequest('outbox','readonly',s=>s.count())
-      cloudText('Connected · '+(left?left+' queued':'all queued records sent'))
+      cloudText('Connected · D1 confirms '+cloud.stored+(cloud.stored===1?' record':' records')+' from this device · '+left+' queued'+
+        (!left&&!cloud.stored?'\nTo send older records, choose Include existing local map.':''))
       if(left) planUpload(2000)
     } catch {
       cloud.delay=Math.min(120000,cloud.delay*2)
@@ -823,23 +831,28 @@
       if(!cloud.on) cloudText('Paused · queued records retained')
     }
   }
-  function enqueueCloud(points,items) {
-    if(!cloud.on||!cloud.keys) return
+  function cloudRows(points,items) {
     const rows=new Set()
     for(const key of points) rows.add(JSON.stringify([...parseKey(key),'',1,1,stepped.has(key)?'Step':'Visit']))
     for(const o of items) {
       if(!o||temporary(o)||uncertain(o)||o.relocated||!validId(o.id)||!(o.views>=2||classification(o)!=='Unclassified')) continue
       rows.add(JSON.stringify([o.x,o.y,o.id,o.w,o.h,classification(o)]))
     }
-    const fresh=[...rows].filter(k=>!cloud.seen.has(k))
+    return rows
+  }
+  function enqueueCloud(points,items) {
+    if(!cloud.on||!cloud.keys) return
+    const fresh=[...cloudRows(points,items)].filter(k=>!cloud.seen.has(k))
     if(!fresh.length) return
     if(cloud.ready) cloudText('Connected · saving observations…')
     for(const k of fresh) cloud.seen.add(k)
-    storeRequest('outbox','readwrite',s=>{for(const k of fresh) s.put(1,k)}).then(()=>{
+    return storeRequest('outbox','readwrite',s=>{for(const k of fresh) s.put(1,k)}).then(()=>{
       if(cloud.ready&&!cloud.timer) planUpload(2500)
+      return true
     }).catch(()=>{
       for(const k of fresh) cloud.seen.delete(k)
       cloudText('Queue storage failed · export a local backup')
+      return false
     })
   }
   $('cloudToggle').onclick=async()=>{
@@ -864,9 +877,19 @@
   }
   $('cloudSend').onclick=()=>planUpload(0)
   $('cloudHistory').onclick=()=>{
-    if(!cloud.on||!confirm('Queue existing visits and eligible object fingerprints for private review?')) return
-    enqueueCloud(positions,objects.values())
-    planUpload(500)
+    if(!cloud.on) return
+    const total=cloudRows(positions,objects.values()).size
+    $('cloudDetails').textContent=total?
+      total+' eligible records ('+positions.size+' visits and '+(total-positions.size)+' object records). Duplicates count once. Diagnostics stay local.':
+      'No eligible records. Record with the coordinate bar visible. Unclassified objects need repeat sightings.'
+    $('cloudConfirm').hidden=!total
+    $('cloudPreview').hidden=false
+  }
+  $('cloudCancel').onclick=()=>{$('cloudPreview').hidden=true}
+  $('cloudConfirm').onclick=async()=>{
+    if(!cloud.on||$('cloudPreview').hidden) return
+    $('cloudPreview').hidden=true
+    if(await enqueueCloud(positions,objects.values())!==false) planUpload(500)
   }
   window.addEventListener('online',()=>planUpload(500))
   initCloud().catch(()=>cloudText('Device storage unavailable · local recording only'))
@@ -2010,7 +2033,7 @@
   function combinedReport() {
     inferLibrary()
     // Append compact diagnostic samples directly to avoid inflating them into a second object graph.
-    const fields={format:'ct-labyrinth-bundle/1',version:'5.0.1',readiness:readiness(),evidence:evidenceReview()}
+    const fields={format:'ct-labyrinth-bundle/1',version:'5.0.2',readiness:readiness(),evidence:evidenceReview()}
     return JSON.stringify(fields).slice(0,-1)+',"map":'+localReport()+',"catalogue":'+assetReport()+
       ',"publication":'+publicationReport()+',"unresolved":'+unresolvedReport()+
       ',"diagnostics":'+(samples.length?report():'null')+'}'
@@ -2582,7 +2605,7 @@
     revisitKeys=new Set(coordinateOnly)
     liveTrail=newTrail()
     session={motion:newMotion(),revisited:[],accepted:0,held:0,recovered:0,newObjects:0,gaps:[]}
-    metrics={intentChanges:[],noMotion:[],skippedScans:0,fastChecks:0,version:'5.0.1',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
+    metrics={intentChanges:[],noMotion:[],skippedScans:0,fastChecks:0,version:'5.0.2',holdMs:HOLD,settlingMs:TAIL,bufferMs:WINDOW,inputs:[],movements:[],
       crossings:[],passes:[],coordinateUpdates:[],graphicUpdates:[],scans:0}
     area.hidden=true
     recording=true

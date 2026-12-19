@@ -55,6 +55,7 @@ export async function ingest(request,env,headers) {
       SELECT ?,json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]'),
       json_extract(value,'$[3]'),json_extract(value,'$[4]'),json_extract(value,'$[5]') FROM json_each(?)`)
       .bind(id,JSON.stringify(rows)).run()
-    return reply(200,{accepted:rows.length,device:id})
+    const {stored}=await db.prepare('SELECT count(*) AS stored FROM observations WHERE device=?').bind(id).first()
+    return reply(200,{accepted:rows.length,device:id,stored})
   } catch {return reply(503)}
 }

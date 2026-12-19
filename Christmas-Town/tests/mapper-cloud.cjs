@@ -62,9 +62,26 @@ async function run(browser){
   await page.getByText(/Upload interrupted · HTTP 503/).waitFor()
   interrupted=false
   await open()
-  await page.getByText(/all queued records sent/).waitFor()
+  await page.getByText(/D1 confirms 1 record from this device · 0 queued/).waitFor()
   assert.equal(await page.textContent('#deviceCode'),code)
   assert.deepEqual(received,[[363,435,'',1,1,'Visit']])
+  await page.evaluate(()=>{
+    const key='ct.labyrinth.observations.v4'
+    const data=JSON.parse(localStorage.getItem(key))
+    data.positions.push(...Array.from({length:83},(_,i)=>(i+1)+',450'))
+    data.objects=[1,2].map(views=>({x:views,y:455,w:1,h:1,id:'img-abcdef0123456789',views,transform:'none'}))
+    localStorage.setItem(key,JSON.stringify(data))
+  })
+  await open()
+  await page.getByText(/D1 confirms 1 record from this device · 0 queued/).waitFor()
+  await page.click('#cloudHistory')
+  assert.match(await page.textContent('#cloudDetails'),/85 eligible records/)
+  await page.click('#cloudCancel')
+  assert.equal(received.length,1)
+  await page.click('#cloudHistory')
+  await page.click('#cloudConfirm')
+  await page.getByText(/D1 confirms 85 records from this device · 0 queued/).waitFor()
+  assert.equal(received.length,86) // existing visit deduplicated by D1
   await page.evaluate(()=>document.querySelector('body > div').textContent='')
   await page.click('#start')
   await page.waitForTimeout(350)
